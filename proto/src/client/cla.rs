@@ -288,7 +288,19 @@ pub async fn register_cla(
     });
 
     // Start the proxy
-    let proxy = RpcProxy::run(channel_sender, channel_receiver, handler, Side::Client);
+    // A CLA declaring lanes takes that many concurrent forwards; one
+    // declaring no limit keeps the default bound, its ceiling on concurrent
+    // remote forwards however many the BPA offers.
+    let handlers = init
+        .lane_count
+        .map_or_else(default_handlers, handlers_for_lanes);
+    let proxy = RpcProxy::run(
+        channel_sender,
+        channel_receiver,
+        handler,
+        Side::Client,
+        handlers,
+    );
 
     // Call on_register(). An absent cap means none was negotiated — a far
     // BPA that predates the field (its cap is unknowable) or one with no

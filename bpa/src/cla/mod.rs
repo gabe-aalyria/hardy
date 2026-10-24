@@ -244,6 +244,14 @@ pub struct ClaInit {
     /// the BPA's egress policy, which decides what is forwarded onto each
     /// lane; the CLA simply transmits what arrives on a lane, and one
     /// lane's in-flight transfer must not head-of-line block another's.
+    ///
+    /// The BPA keeps at most this many forwards in flight to each peer,
+    /// across all of the peer's policy queues, further bounded by its
+    /// egress seat cap
+    /// ([`BpaBuilder::egress_lane_cap`](crate::builder::BpaBuilder::egress_lane_cap)).
+    /// A CLA declaring no limit — including one registering
+    /// `ClaInit::default()` — gets the cap, so its forwards to a peer
+    /// overlap; a CLA that needs one transfer at a time declares `Some(1)`.
     pub lane_count: Option<NonZeroU32>,
 
     /// The CLA's declared receive limit (`None` = no CLA-side limit).
@@ -369,6 +377,12 @@ pub trait Cla: Send + Sync {
     /// the transfer onto explicit lane `i`. As a safety net, a CLA that
     /// declares explicit lanes but still receives `None` should pick a
     /// lane arbitrarily (e.g. at random) rather than fail the transfer.
+    ///
+    /// Forwards to one peer overlap: the BPA keeps up to the peer's
+    /// effective lanes of calls in flight (see [`ClaInit::lane_count`]),
+    /// each holding its lane until it returns, and they may complete in any
+    /// order.
+    ///
     /// Mirroring [`Sink::dispatch`] on the egress side, the
     /// implementation pulls [`Segment::Next`] items from `stream` until
     /// [`Segment::Final`] (which may carry empty bytes) completes the

@@ -6,7 +6,7 @@
 //! back to `Waiting` by its caller) — never stranded in `ForwardPending`
 //! on a dead peer.
 
-use core::num::{NonZeroU64, NonZeroUsize};
+use core::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::{
     borrow::Cow,
     sync::{
@@ -223,8 +223,9 @@ impl MetadataStorage for SweepGate {
 // Mock CLAs
 // ---------------------------------------------------------------------------
 
-/// The peer-owning CLA: its first `forward` parks on a rendezvous, keeping
-/// the egress queue consumer busy so later sends queue behind it.
+/// The peer-owning CLA: it declares a single lane, and its first `forward`
+/// parks on a rendezvous, keeping that lane busy so later sends queue
+/// behind it.
 struct StallCla {
     sink: hardy_async::sync::spin::Once<Box<dyn cla::Sink>>,
     forward_entered_tx: flume::Sender<Id>,
@@ -359,7 +360,10 @@ async fn racing_forward_is_not_stranded_by_unregister() {
         "stall".to_string(),
         cla.clone(),
         None,
-        cla::ClaInit::default(),
+        cla::ClaInit {
+            lane_count: Some(NonZeroU32::MIN),
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
@@ -386,8 +390,8 @@ async fn racing_forward_is_not_stranded_by_unregister() {
     .await
     .unwrap();
 
-    // Bundle A occupies the egress consumer: it is claimed out of the queue
-    // and parked inside the CLA's forward.
+    // Bundle A occupies the peer's only lane: it is claimed out of the
+    // queue and parked inside the CLA's forward.
     let (a_id, mut a_data) = build_bundle("ipn:0.2.1", "ipn:0.3.1");
     // Routing happens at the ingress gate and the forward executes on the
     // dispatching task, so a dispatch whose transfer stalls must not be
@@ -410,8 +414,8 @@ async fn racing_forward_is_not_stranded_by_unregister() {
     assert_eq!(recv(&gates.fp_notify_rx, "A queued").await, a_id);
     assert_eq!(recv(&forward_entered_rx, "A offered").await, a_id);
 
-    // Bundle C fills the depth-1 channel buffer behind the busy consumer,
-    // so the racing bundle's send below takes the storage-spill path.
+    // Bundle C fills the depth-1 channel buffer behind the busy lane, so
+    // the racing bundle's send below takes the storage-spill path.
     let (c_id, mut c_data) = build_bundle("ipn:0.2.1", "ipn:0.3.2");
     let c_dispatch = {
         let ingress = ingress.clone();
