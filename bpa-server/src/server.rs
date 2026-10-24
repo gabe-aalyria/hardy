@@ -10,6 +10,8 @@ use std::{collections::HashMap, io::ErrorKind, sync::Arc};
 
 use anyhow::Context;
 use hardy_async::TaskPool;
+#[cfg(feature = "echo")]
+use hardy_bpa::services::ServiceInit;
 use hardy_bpa::{
     bpa::Bpa,
     cla::{Cla, ClaInit},
@@ -169,6 +171,9 @@ impl BpaServer {
         if let Some(cap) = config.egress_lane_cap {
             builder = builder.egress_lane_cap(cap);
         }
+        if let Some(cap) = config.delivery_lane_cap {
+            builder = builder.delivery_lane_cap(cap);
+        }
         if let Some(service_priority) = config.service_priority {
             builder = builder.service_priority(service_priority);
         }
@@ -233,8 +238,11 @@ impl BpaServer {
                         warn!("built-in-services.echo: no endpoints configured, skipping");
                     } else {
                         for service_id in services {
-                            builder = builder
-                                .service(Arc::new(EchoService::new()), service_id);
+                            builder = builder.service(
+                                Arc::new(EchoService::new()),
+                                service_id,
+                                ServiceInit::default(),
+                            );
                         }
                     }
                 }

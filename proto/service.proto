@@ -198,6 +198,14 @@ message RegisterRequest {
     // If 0, the BPA assigns a random service number.
     uint32 ipn = 2;
   }
+
+  // The endpoint's delivery lane count: how many deliveries it takes in
+  // flight at once (concurrent ServiceReceiveRequest/AppReceiveRequest
+  // messages awaiting their ReceiveResponse), which may then complete in
+  // any order. Absent means one: deliveries arrive one at a time, in queue
+  // order. The BPA bounds the count by its own delivery seat cap. An
+  // explicit 0 is invalid and the registration is rejected.
+  optional uint32 lane_count = 3;
 }
 
 // RegisterResponse confirms successful registration and provides the

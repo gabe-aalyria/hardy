@@ -16,7 +16,7 @@ use hardy_bpa::{
     Bytes, async_trait,
     bpa::{Bpa, BpaRegistration},
     cla::{self, Cla, ClaInit},
-    services,
+    services::{self, ServiceInit},
     stream::{Receiver, Segment},
 };
 use hardy_bpv7::eid::{Eid, IpnNodeId, NodeId};
@@ -309,7 +309,11 @@ async fn streaming_cla_receives_single_final_segment() {
 
     let app = SendOnlyApp::new();
     let source_eid = bpa
-        .register_application(hardy_bpv7::eid::Service::Ipn(42), app.clone())
+        .register_application(
+            hardy_bpv7::eid::Service::Ipn(42),
+            app.clone(),
+            ServiceInit::default(),
+        )
         .await
         .unwrap();
     let dest = originate(&app, b"Hello remote").await;
@@ -363,7 +367,11 @@ async fn buffered_cla_receives_whole_bundle() {
 
     let app = SendOnlyApp::new();
     let source_eid = bpa
-        .register_application(hardy_bpv7::eid::Service::Ipn(42), app.clone())
+        .register_application(
+            hardy_bpv7::eid::Service::Ipn(42),
+            app.clone(),
+            ServiceInit::default(),
+        )
         .await
         .unwrap();
     let dest = originate(&app, b"Hello adapter").await;
@@ -400,9 +408,13 @@ async fn failed_streamed_forward_is_requeued_and_retried() {
         .unwrap();
 
     let app = SendOnlyApp::new();
-    bpa.register_application(hardy_bpv7::eid::Service::Ipn(42), app.clone())
-        .await
-        .unwrap();
+    bpa.register_application(
+        hardy_bpv7::eid::Service::Ipn(42),
+        app.clone(),
+        ServiceInit::default(),
+    )
+    .await
+    .unwrap();
     originate(&app, b"Try again").await;
 
     assert!(matches!(recv_event(&events_rx, 5).await, Event::Failed));
@@ -602,7 +614,11 @@ async fn legacy_fixture(patterns: &[&str]) -> (Bpa, Arc<SendOnlyApp>, flume::Rec
 
     let app = SendOnlyApp::new();
     let source_eid = bpa
-        .register_application(hardy_bpv7::eid::Service::Ipn(42), app.clone())
+        .register_application(
+            hardy_bpv7::eid::Service::Ipn(42),
+            app.clone(),
+            ServiceInit::default(),
+        )
         .await
         .unwrap();
     (bpa, app, events_rx, source_eid)

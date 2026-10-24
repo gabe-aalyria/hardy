@@ -262,11 +262,12 @@ async fn run_application_session(
                         register_request::ServiceId::Ipn(s) => hardy_bpv7::eid::Service::Ipn(*s),
                     })
                     .ok_or_else(|| tonic::Status::invalid_argument("service_id is required"))?;
+                let init = service_init(request.lane_count)?;
                 let endpoint_id = bpa
-                    .register_application(service_id, app.clone())
+                    .register_application(service_id, app.clone(), init)
                     .await
                     .map(|endpoint_id| endpoint_id.to_string())
-                    .map_err(|e| tonic::Status::from_error(e.into()))?;
+                    .map_err(registration_error_to_status)?;
 
                 Ok(bpa_to_app::Msg::Register(RegisterResponse { endpoint_id }))
             }

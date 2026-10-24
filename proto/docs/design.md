@@ -165,7 +165,11 @@ async fn register(&self, request: ...) -> Result<Response<RegisterStream>> {
 }
 ```
 
-Session tasks are spawned on the server's `TaskPool`, tracked for graceful shutdown.
+Session tasks are spawned on the server's `TaskPool`, tracked for graceful shutdown. A registration the handshake rejects — an invalid declaration such as a `lane_count` of 0, or an error from the BPA's `register_*` — is sent to the client as the stream's terminal status, so the client sees the server's own status code rather than a closed stream.
+
+The registration requests carry their component's set-once declarations as presence-tracked fields: `RegisterClaRequest` the CLA's `ClaInit` (address type, lane count, declared receive limit), and the service and application `RegisterRequest` the delivery lane count (`ServiceInit::lane_count`). An absent lane count is a CLA with no declared limit, but a service with one lane: a service that declares nothing is delivered to one bundle at a time. The client omits a single-lane service's field rather than sending 1, so its request reads the same to a server that predates the field — which ignores a declared count, delivering serially. A rejected service or application registration carries an actionable code: `AlreadyExists` for a taken id, `InvalidArgument` for an id or scheme the node cannot register or an invalid declaration, `Unavailable` for a BPA shutting down.
+
+Each client proxy bounds how many inbound requests it handles at once. A component declaring lanes — a CLA's `lane_count`, a service's delivery lanes — gets room for that many concurrent forwards or deliveries plus the host's available parallelism for its other requests (`proxy::handlers_for_lanes`); everything else, including a CLA declaring no limit, gets the available parallelism alone, which caps such a CLA's concurrent remote forwards at its host's core count.
 
 ### Interfaces Not Exposed via gRPC
 

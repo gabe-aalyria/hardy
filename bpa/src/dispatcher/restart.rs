@@ -148,6 +148,7 @@ mod tests {
     use crate::{
         bpa::{Bpa, BpaRegistration},
         cla::ClaInit,
+        services::ServiceInit,
         storage::{
             BundleMemStorage, BundleStorage, ConfirmResponse, MetadataMemStorage, MetadataStorage,
             Result as StorageResult,
@@ -614,6 +615,7 @@ mod tests {
                 sink: hardy_async::sync::spin::Once::new(),
                 delivered_tx,
             }),
+            ServiceInit::default(),
         )
         .await
         .unwrap();

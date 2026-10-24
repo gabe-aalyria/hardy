@@ -11,7 +11,7 @@ use crate::{
     otel_metrics,
     policy::FlowControllerFactory,
     routing::{self, Rib, RoutingAgent},
-    services::{self, Service, registry::ServiceRegistry},
+    services::{self, Service, ServiceInit, registry::ServiceRegistry},
     storage::store::Store,
 };
 
@@ -159,29 +159,41 @@ pub trait BpaRegistration: Send + Sync {
     ) -> cla::Result<Vec<hardy_bpv7::eid::NodeId>>;
 
     /// Register a low-level Service with full bundle access.
+    ///
+    /// `init` carries the service's set-once declarations
+    /// ([`services::ServiceInit`]), snapshotted at registration; its
+    /// `lane_count` is how many deliveries the service takes in flight at
+    /// once, bounded by the BPA's delivery seat cap.
     async fn register_service(
         &self,
         service_id: hardy_bpv7::eid::Service,
         service: Arc<dyn Service>,
+        init: ServiceInit,
     ) -> services::Result<hardy_bpv7::eid::Eid>;
 
     /// Register a high-level Application with payload-only access.
+    ///
+    /// `init` carries the application's set-once declarations, as for
+    /// [`register_service`](Self::register_service).
     async fn register_application(
         &self,
         service_id: hardy_bpv7::eid::Service,
         application: Arc<dyn services::Application>,
+        init: ServiceInit,
     ) -> services::Result<hardy_bpv7::eid::Eid>;
 
     /// Register a low-level Service with a dynamically assigned service ID.
     async fn register_dynamic_service(
         &self,
         service: Arc<dyn Service>,
+        init: ServiceInit,
     ) -> services::Result<hardy_bpv7::eid::Eid>;
 
     /// Register a high-level Application with a dynamically assigned service ID.
     async fn register_dynamic_application(
         &self,
         application: Arc<dyn services::Application>,
+        init: ServiceInit,
     ) -> services::Result<hardy_bpv7::eid::Eid>;
 
     /// Register a Routing Agent with the BPA.
@@ -303,11 +315,13 @@ impl BpaRegistration for Bpa {
         &self,
         service_id: hardy_bpv7::eid::Service,
         application: Arc<dyn services::Application>,
+        init: ServiceInit,
     ) -> services::Result<hardy_bpv7::eid::Eid> {
         self.service_registry
             .register_application(
                 service_id,
                 application,
+                init,
                 &self.node_ids,
                 &self.rib,
                 &self.dispatcher,
@@ -320,11 +334,13 @@ impl BpaRegistration for Bpa {
         &self,
         service_id: hardy_bpv7::eid::Service,
         service: Arc<dyn services::Service>,
+        init: ServiceInit,
     ) -> services::Result<hardy_bpv7::eid::Eid> {
         self.service_registry
             .register_service(
                 service_id,
                 service,
+                init,
                 &self.node_ids,
                 &self.rib,
                 &self.dispatcher,
@@ -349,9 +365,10 @@ impl BpaRegistration for Bpa {
     async fn register_dynamic_service(
         &self,
         service: Arc<dyn services::Service>,
+        init: ServiceInit,
     ) -> services::Result<hardy_bpv7::eid::Eid> {
         self.service_registry
-            .register_dynamic_service(service, &self.node_ids, &self.rib, &self.dispatcher)
+            .register_dynamic_service(service, init, &self.node_ids, &self.rib, &self.dispatcher)
             .await
     }
 
@@ -359,9 +376,16 @@ impl BpaRegistration for Bpa {
     async fn register_dynamic_application(
         &self,
         application: Arc<dyn services::Application>,
+        init: ServiceInit,
     ) -> services::Result<hardy_bpv7::eid::Eid> {
         self.service_registry
-            .register_dynamic_application(application, &self.node_ids, &self.rib, &self.dispatcher)
+            .register_dynamic_application(
+                application,
+                init,
+                &self.node_ids,
+                &self.rib,
+                &self.dispatcher,
+            )
             .await
     }
 
@@ -494,7 +518,7 @@ mod tests {
             .unwrap();
 
         let app = Arc::new(SendOnlyApp { sink: Once::new() });
-        bpa.register_application(ServiceId::Ipn(42), app.clone())
+        bpa.register_application(ServiceId::Ipn(42), app.clone(), ServiceInit::default())
             .await
             .unwrap();
 

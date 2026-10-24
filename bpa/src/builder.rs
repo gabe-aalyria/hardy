@@ -12,7 +12,7 @@ use crate::{
     node_ids::NodeIds,
     policy::FlowControllerFactory,
     routing::{RibBuilder, RoutingAgent},
-    services::{self, Service, registry::ServiceRegistryBuilder},
+    services::{self, Service, ServiceInit, registry::ServiceRegistryBuilder},
     storage::{
         BundleMemStorage, BundleStorage, CachedBundleStorage, MetadataMemStorage, MetadataStorage,
         store::Store,
@@ -24,6 +24,11 @@ use crate::{
 // in-flight offers per peer bounds what they hold in loaded bundles.
 const DEFAULT_EGRESS_LANE_CAP: NonZeroU32 = NonZeroU32::new(8).unwrap();
 
+// The default delivery seat cap. Services deliver serially unless they
+// declare more lanes, so this bounds only those that opt in, at the same
+// in-memory cost per lane as the egress cap.
+const DEFAULT_DELIVERY_LANE_CAP: NonZeroU32 = NonZeroU32::new(8).unwrap();
+
 /// Builder for constructing a [`Bpa`] with custom configuration, obtained
 /// from [`Bpa::builder()`](crate::bpa::Bpa::builder).
 ///
@@ -32,8 +37,8 @@ const DEFAULT_EGRESS_LANE_CAP: NonZeroU32 = NonZeroU32::new(8).unwrap();
 /// Call [`build()`](BpaBuilder::build) to produce the final [`Bpa`].
 ///
 /// Defaults: in-memory storage (never cached), status reports disabled,
-/// processing pool = 4x available parallelism, egress lane cap = 8. A
-/// configured bundle storage is cached unless
+/// processing pool = 4x available parallelism, egress and delivery lane
+/// caps = 8. A configured bundle storage is cached unless
 /// [`no_cache()`](BpaBuilder::no_cache) is called.
 #[must_use = "a builder does nothing until build() is called"]
 pub struct BpaBuilder {
@@ -41,6 +46,7 @@ pub struct BpaBuilder {
     poll_channel_depth: NonZeroUsize,
     processing_pool_size: NonZeroUsize,
     egress_lane_cap: NonZeroU32,
+    delivery_lane_cap: NonZeroU32,
     lru_capacity: Option<NonZeroUsize>,
     max_cached_bundle_size: Option<NonZeroUsize>,
     max_bundle_size: Option<NonZeroU64>,
@@ -69,6 +75,7 @@ impl BpaBuilder {
             poll_channel_depth,
             processing_pool_size,
             egress_lane_cap: DEFAULT_EGRESS_LANE_CAP,
+            delivery_lane_cap: DEFAULT_DELIVERY_LANE_CAP,
             key_provider: Arc::new(crate::keys::NullKeyProvider),
             status_reports: false,
             lru_capacity: None,
@@ -125,6 +132,21 @@ impl BpaBuilder {
     /// bundle at a time in queue order.
     pub fn egress_lane_cap(mut self, v: NonZeroU32) -> Self {
         self.egress_lane_cap = v;
+        self
+    }
+
+    /// Sets the delivery seat cap: the most deliveries one service keeps in
+    /// flight at once. Default: 8.
+    ///
+    /// A service's delivery queue drains into its effective lanes — the
+    /// lane count it declared at registration
+    /// ([`ServiceInit::lane_count`](crate::services::ServiceInit), one by
+    /// default) bounded by this cap. Each in-flight delivery holds its
+    /// loaded bundle until the service returns, so the cap bounds that
+    /// memory per service: up to the cap times the largest bundle. A cap of
+    /// 1 delivers serially to every service, whatever it declared.
+    pub fn delivery_lane_cap(mut self, v: NonZeroU32) -> Self {
+        self.delivery_lane_cap = v;
         self
     }
 
@@ -198,15 +220,20 @@ impl BpaBuilder {
     }
 
     /// Register a service to be initialized when the BPA is built.
+    ///
+    /// `init` carries the service's set-once declarations
+    /// ([`ServiceInit`]), snapshotted at registration.
     pub fn service(
         mut self,
         service: Arc<dyn Service>,
         service_id: hardy_bpv7::eid::Service,
+        init: ServiceInit,
     ) -> Self {
         self.service_registry_builder
             .insert(
                 service_id,
                 services::registry::ServiceImpl::LowLevel(service),
+                init,
             )
             .expect("Failed to register service");
         self
@@ -303,6 +330,7 @@ impl BpaBuilder {
                 status_reports: self.status_reports,
                 poll_channel_depth: self.poll_channel_depth,
                 processing_pool_size: self.processing_pool_size,
+                delivery_lane_cap: self.delivery_lane_cap,
                 max_bundle_size: self.max_bundle_size,
                 primary_block_integrity: self.primary_block_integrity,
                 bundle_age_required: self.bundle_age_required,

@@ -2,6 +2,7 @@ pub(crate) mod registry;
 
 use core::{
     fmt::{self, Display, Formatter},
+    num::NonZeroU32,
     time::Duration,
 };
 
@@ -157,6 +158,40 @@ impl From<crate::stream::BufferError> for Error {
     }
 }
 
+/// A service's set-once registration declarations.
+///
+/// Passed to the service and application registrations of
+/// [`BpaRegistration`](crate::bpa::BpaRegistration) (and to
+/// [`BpaBuilder::service`](crate::builder::BpaBuilder::service)) alongside
+/// the service, and sampled exactly once: the BPA snapshots every field at
+/// registration, so none of them can change — or be re-read — for the
+/// lifetime of the registration. A service with nothing to declare
+/// registers with `ServiceInit::default()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServiceInit {
+    /// The service's delivery lane count: how many deliveries it takes in
+    /// flight at once, as concurrent [`Service::on_deliver`] or
+    /// [`Application::on_deliver`] calls.
+    ///
+    /// One, the default, delivers one bundle at a time in queue order, so a
+    /// service that declares nothing never sees concurrent deliveries. `n`
+    /// opts into up to `n` concurrent deliveries, which may complete in any
+    /// order. Whatever the declaration, the BPA keeps at most its delivery
+    /// seat cap
+    /// ([`BpaBuilder::delivery_lane_cap`](crate::builder::BpaBuilder::delivery_lane_cap))
+    /// in flight, so a service with no limit of its own may declare
+    /// `NonZeroU32::MAX`. A zero count is unrepresentable by construction.
+    pub lane_count: NonZeroU32,
+}
+
+impl Default for ServiceInit {
+    fn default() -> Self {
+        Self {
+            lane_count: NonZeroU32::MIN,
+        }
+    }
+}
+
 /// High-level application trait for services that work with payloads only.
 ///
 /// Applications receive decoded payloads and send data that the BPA wraps in bundles.
@@ -197,6 +232,11 @@ pub trait Application: Send + Sync {
     async fn on_unregister(&self);
 
     /// Called when a bundle payload is delivered to this application as a stream of segments.
+    ///
+    /// Deliveries arrive one at a time unless the application declared more
+    /// delivery lanes at registration ([`ServiceInit::lane_count`]); then
+    /// up to that many calls run concurrently and may complete in any
+    /// order.
     ///
     /// The implementation pulls
     /// [`Segment::Next`](crate::stream::Segment::Next) items from `stream`
@@ -375,6 +415,11 @@ pub trait Service: Send + Sync {
     async fn on_unregister(&self);
 
     /// Called when a bundle is delivered to this service as a stream of segments.
+    ///
+    /// Deliveries arrive one at a time unless the service declared more
+    /// delivery lanes at registration ([`ServiceInit::lane_count`]); then
+    /// up to that many calls run concurrently and may complete in any
+    /// order.
     ///
     /// The stream carries the raw bundle bytes (the service can parse them
     /// if needed); `bundle_id` is the identity of the delivered bundle and

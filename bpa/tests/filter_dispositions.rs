@@ -33,7 +33,7 @@ use hardy_bpa::{
         pack::FilterPack, slots::MetadataDelta,
     },
     node_ids::NodeIds,
-    services,
+    services::{self, ServiceInit},
     storage::{
         BundleMemStorage, BundleStorage, MetadataMemStorage, MetadataStorage, RecoveryResponse,
         Result as StorageResult,
@@ -449,7 +449,7 @@ async fn register_service(bpa: &Bpa) -> (Arc<CapturingService>, flume::Receiver<
         sink: hardy_async::sync::spin::Once::new(),
         delivered_tx,
     });
-    bpa.register_service(Service::Ipn(42), service.clone())
+    bpa.register_service(Service::Ipn(42), service.clone(), ServiceInit::default())
         .await
         .unwrap();
     (service, delivered_rx)
@@ -776,7 +776,7 @@ async fn originate(bpa: &Bpa) -> services::Result<Id> {
     let app = Arc::new(SendingApp {
         sink: hardy_async::sync::spin::Once::new(),
     });
-    bpa.register_application(Service::Ipn(42), app.clone())
+    bpa.register_application(Service::Ipn(42), app.clone(), ServiceInit::default())
         .await
         .unwrap();
     let options = services::SendOptions {
@@ -1559,7 +1559,7 @@ async fn the_adu_doors_hold_the_declared_peek() {
         let app = Arc::new(SendingApp {
             sink: hardy_async::sync::spin::Once::new(),
         });
-        bpa.register_application(Service::Ipn(42), app.clone())
+        bpa.register_application(Service::Ipn(42), app.clone(), ServiceInit::default())
             .await
             .unwrap();
         let sink = app.sink.get().unwrap();

@@ -15,7 +15,7 @@ use hardy_bpa::{
     bpa::{Bpa, BpaRegistration},
     cla,
     node_ids::NodeIds,
-    services,
+    services::{self, ServiceInit},
     storage::{MetadataMemStorage, MetadataStorage},
     stream::{Receiver, Segment, buffer_stream},
 };
@@ -256,7 +256,7 @@ async fn expiry_mid_transfer_rig() -> (
 
     // Deletion reports are addressed to ipn:0.1.9: a local capture service.
     let (reports, reports_rx) = CaptureService::new();
-    bpa.register_service(Service::Ipn(9), reports.clone())
+    bpa.register_service(Service::Ipn(9), reports.clone(), ServiceInit::default())
         .await
         .unwrap();
 
@@ -469,7 +469,7 @@ async fn deferred_handoffs_do_not_starve_expiry() {
     bpa.start(false).await;
 
     let (reports, reports_rx) = CaptureService::new();
-    bpa.register_service(Service::Ipn(9), reports.clone())
+    bpa.register_service(Service::Ipn(9), reports.clone(), ServiceInit::default())
         .await
         .unwrap();
 

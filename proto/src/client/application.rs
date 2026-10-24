@@ -221,6 +221,7 @@ pub async fn register_application_service(
     grpc_addr: String,
     service_id: Option<eid::Service>,
     service: Arc<dyn hardy_bpa::services::Application>,
+    init: ServiceInit,
 ) -> hardy_bpa::services::Result<eid::Eid> {
     let mut app_client = application_client::ApplicationClient::connect(grpc_addr.clone())
         .await
@@ -257,6 +258,7 @@ pub async fn register_application_service(
                     register_request::ServiceId::Dtn(service_name.into())
                 }
             }),
+            lane_count: wire_lane_count(&init),
         }),
     )
     .await
@@ -293,7 +295,9 @@ pub async fn register_application_service(
         channel_receiver,
         handler,
         Side::Client,
-        default_handlers(),
+        // Room for every declared delivery lane at once, so the host's core
+        // count never caps them.
+        handlers_for_lanes(init.lane_count),
     );
 
     // Call on_register()

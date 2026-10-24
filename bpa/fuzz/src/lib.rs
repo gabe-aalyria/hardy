@@ -7,7 +7,7 @@ mod test;
 
 use arbitrary::Arbitrary;
 use core::num::NonZeroUsize;
-use hardy_bpa::{bpa::BpaRegistration, cla::ClaInit};
+use hardy_bpa::{bpa::BpaRegistration, cla::ClaInit, services::ServiceInit};
 use std::sync::Arc;
 
 #[derive(Arbitrary)]
@@ -176,9 +176,13 @@ impl Msg {
                 .expect("Failed to register routing agent");
 
                 let service = Arc::new(service::PipeService::new());
-                bpa.register_application(hardy_bpv7::eid::Service::Ipn(1), service.clone())
-                    .await
-                    .expect("Failed to register service");
+                bpa.register_application(
+                    hardy_bpv7::eid::Service::Ipn(1),
+                    service.clone(),
+                    ServiceInit::default(),
+                )
+                .await
+                .expect("Failed to register service");
 
                 // Now pull from the channel
                 while let Ok(msg) = rx.recv_async().await {

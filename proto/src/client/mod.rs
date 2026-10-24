@@ -1,3 +1,5 @@
+use hardy_bpa::services::ServiceInit;
+
 use super::*;
 use proxy::*;
 
@@ -5,6 +7,13 @@ mod application;
 mod cla;
 mod routing;
 mod service;
+
+// A registration's declared delivery lane count on the wire: one lane, the
+// default, travels as absence, so a single-lane registration reads the same
+// to a BPA that predates the field.
+fn wire_lane_count(init: &ServiceInit) -> Option<u32> {
+    (init.lane_count.get() > 1).then_some(init.lane_count.get())
+}
 
 fn from_timestamp(t: prost_types::Timestamp) -> Result<time::OffsetDateTime, tonic::Status> {
     Ok(time::OffsetDateTime::from_unix_timestamp(t.seconds)
@@ -60,19 +69,23 @@ impl hardy_bpa::bpa::BpaRegistration for RemoteBpa {
         &self,
         service_id: hardy_bpv7::eid::Service,
         service: Arc<dyn hardy_bpa::services::Service>,
+        init: ServiceInit,
     ) -> hardy_bpa::services::Result<hardy_bpv7::eid::Eid> {
-        service::register_endpoint_service(self.grpc_addr.clone(), Some(service_id), service).await
+        service::register_endpoint_service(self.grpc_addr.clone(), Some(service_id), service, init)
+            .await
     }
 
     async fn register_application(
         &self,
         service_id: hardy_bpv7::eid::Service,
         application: Arc<dyn hardy_bpa::services::Application>,
+        init: ServiceInit,
     ) -> hardy_bpa::services::Result<hardy_bpv7::eid::Eid> {
         application::register_application_service(
             self.grpc_addr.clone(),
             Some(service_id),
             application,
+            init,
         )
         .await
     }
@@ -80,15 +93,18 @@ impl hardy_bpa::bpa::BpaRegistration for RemoteBpa {
     async fn register_dynamic_service(
         &self,
         service: Arc<dyn hardy_bpa::services::Service>,
+        init: ServiceInit,
     ) -> hardy_bpa::services::Result<hardy_bpv7::eid::Eid> {
-        service::register_endpoint_service(self.grpc_addr.clone(), None, service).await
+        service::register_endpoint_service(self.grpc_addr.clone(), None, service, init).await
     }
 
     async fn register_dynamic_application(
         &self,
         application: Arc<dyn hardy_bpa::services::Application>,
+        init: ServiceInit,
     ) -> hardy_bpa::services::Result<hardy_bpv7::eid::Eid> {
-        application::register_application_service(self.grpc_addr.clone(), None, application).await
+        application::register_application_service(self.grpc_addr.clone(), None, application, init)
+            .await
     }
 
     async fn register_routing_agent(

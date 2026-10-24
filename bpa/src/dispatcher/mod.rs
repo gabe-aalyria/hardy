@@ -1,11 +1,11 @@
-use core::num::{NonZeroU64, NonZeroUsize};
+use core::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 
 use futures::join;
 use hardy_bpv7::{eid::Eid, status_report::ReasonCode};
 use hardy_eid_patterns::EidPattern;
 
 use super::*;
-use crate::filter::pack::chains::FilterChains;
+use crate::{filter::pack::chains::FilterChains, lanes};
 
 mod admin;
 mod deliver;
@@ -38,6 +38,9 @@ pub struct Config {
     pub status_reports: bool,
     pub poll_channel_depth: NonZeroUsize,
     pub processing_pool_size: NonZeroUsize,
+    /// The delivery seat cap: the most deliveries one service keeps in
+    /// flight, whatever lane count it declares.
+    pub delivery_lane_cap: NonZeroU32,
     pub max_bundle_size: Option<NonZeroU64>,
     /// Pre-drain gate: require primary-block integrity protection
     /// (RFC 9171 §4.3.1).
@@ -97,6 +100,7 @@ pub(crate) struct Dispatcher {
     status_reports: bool,
     node_ids: Arc<node_ids::NodeIds>,
     poll_channel_depth: usize,
+    delivery_lane_cap: NonZeroU32,
     max_bundle_size: Option<NonZeroU64>,
     primary_block_integrity: bool,
     bundle_age_required: bool,
@@ -147,6 +151,7 @@ impl Dispatcher {
             status_reports: config.status_reports,
             node_ids,
             poll_channel_depth: poll_channel_depth_usize,
+            delivery_lane_cap: config.delivery_lane_cap,
             // Interim: an unset cap takes the private default while ingress
             // buffers in memory; streaming makes "no policy" the default.
             max_bundle_size: Some(
@@ -385,18 +390,37 @@ impl Dispatcher {
     }
 
     /// Spawn a published service's delivery consumer. Mirrors the per-peer
-    /// egress queues (`cla::peers`), including their serialization: one
-    /// delivery at a time per service, in queue order.
+    /// egress queues (`cla::peers`), including their lanes: the consumer
+    /// keeps up to the service's effective lanes of deliveries in flight —
+    /// its declared lane count, one unless it opted into more, bounded by
+    /// the delivery seat cap — each running as a task of its own. While
+    /// every lane is busy the consumer pulls nothing more, so the queue's
+    /// channel fills and spills to storage; with one lane, deliveries run
+    /// one at a time in queue order. Deliveries start in queue order and
+    /// may complete out of order. Once the queue closes (unregistration)
+    /// and drains, the consumer exits only after its in-flight deliveries
+    /// have finished.
     pub fn start_delivery_queue(
         self: &Arc<Self>,
         service: Arc<services::registry::Service>,
         rx: hardy_async::closeable::Receiver<bundle::Bundle>,
     ) {
         let dispatcher = self.clone();
+        let lanes = lanes::budget(lanes::effective(
+            Some(service.lane_count),
+            self.delivery_lane_cap,
+        ));
         hardy_async::spawn!(self.tasks, "delivery_queue_poller", async move {
-            while let Ok(bundle) = rx.recv().await {
-                dispatcher.deliver_bundle(service.clone(), bundle).await;
-            }
+            let deliveries = dispatcher.tasks.clone();
+            lanes::drain(&rx, &lanes, |bundle, lane| {
+                let dispatcher = dispatcher.clone();
+                let service = service.clone();
+                hardy_async::spawn!(deliveries, "delivery", async move {
+                    dispatcher.deliver_bundle(service, bundle).await;
+                    drop(lane);
+                })
+            })
+            .await
         });
     }
 
@@ -521,6 +545,7 @@ pub mod tests {
                 status_reports: false,
                 poll_channel_depth: NonZeroUsize::new(16).unwrap(),
                 processing_pool_size: NonZeroUsize::new(4).unwrap(),
+                delivery_lane_cap: NonZeroU32::MIN,
                 max_bundle_size: None,
                 primary_block_integrity: false,
                 bundle_age_required: false,

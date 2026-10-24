@@ -1,9 +1,15 @@
+use core::num::NonZeroU32;
+
 use hardy_async::async_trait;
 use hardy_bpv7::eid::Eid;
 use portable_atomic::{AtomicU32, Ordering};
 use tracing::{error, info};
 
-use crate::{Arc, Bytes, HashMap, Weak, bundle, dispatcher, node_ids, routing, services, storage};
+use crate::{
+    Arc, Bytes, HashMap, Weak, bundle, dispatcher, node_ids, routing,
+    services::{self, ServiceInit},
+    storage,
+};
 
 // ServiceRegistry uses hardy_async::sync::spin::Mutex because:
 // 1. All operations are O(1) HashMap lookups/inserts
@@ -31,17 +37,22 @@ pub struct Service {
     // This registration's delivery queue (the local analogue of a peer's
     // egress queues).
     tx: storage::channel::Sender,
+    // Snapshotted from the `ServiceInit` declarations at registration: the
+    // delivery lane hint, bounded by the delivery seat cap when the
+    // delivery queue starts.
+    pub lane_count: NonZeroU32,
 }
 
 impl Service {
     /// The sole constructor: a reachable `Service` always carries its live
-    /// delivery queue and its canonical registration EID, so no consumer
-    /// can observe a half-built registration.
+    /// delivery queue, its canonical registration EID, and its snapshotted
+    /// declarations, so no consumer can observe a half-built registration.
     pub fn new(
         service: ServiceImpl,
         service_id: hardy_bpv7::eid::Service,
         eid: Eid,
         tx: storage::channel::Sender,
+        init: ServiceInit,
     ) -> Arc<Self> {
         Arc::new(Self {
             service,
@@ -49,6 +60,7 @@ impl Service {
             cancel: hardy_async::CancellationToken::new(),
             eid,
             tx,
+            lane_count: init.lane_count,
         })
     }
 
@@ -250,8 +262,14 @@ impl Drop for Sink {
 
 type ServiceMap = HashMap<hardy_bpv7::eid::Service, Arc<Service>>;
 
+// A service awaiting registration, held by the building-phase registry.
+pub struct PendingService {
+    service: ServiceImpl,
+    init: ServiceInit,
+}
+
 pub struct ServiceRegistryBuilder {
-    services: Vec<(hardy_bpv7::eid::Service, ServiceImpl)>,
+    services: Vec<(hardy_bpv7::eid::Service, PendingService)>,
 }
 
 impl ServiceRegistryBuilder {
@@ -265,6 +283,7 @@ impl ServiceRegistryBuilder {
         &mut self,
         service_id: hardy_bpv7::eid::Service,
         service: ServiceImpl,
+        init: ServiceInit,
     ) -> services::Result<()> {
         if node_ids::service_is_admin_endpoint(&service_id) {
             return Err(services::Error::AdministrativeEndpoint(
@@ -275,7 +294,8 @@ impl ServiceRegistryBuilder {
             return Err(services::Error::ServiceIdInUse(service_id.to_string()));
         }
         info!("Inserted service: {service_id}");
-        self.services.push((service_id, service));
+        self.services
+            .push((service_id, PendingService { service, init }));
         Ok(())
     }
 
@@ -304,7 +324,7 @@ pub struct ServiceRegistry {
     services: hardy_async::sync::spin::Mutex<ServiceMap>,
     // Builder-configured registrations, parked until `start` activates them
     // after storage recovery.
-    pending: hardy_async::sync::spin::Mutex<Vec<(hardy_bpv7::eid::Service, ServiceImpl)>>,
+    pending: hardy_async::sync::spin::Mutex<Vec<(hardy_bpv7::eid::Service, PendingService)>>,
     next_dynamic: AtomicU32,
     tasks: hardy_async::TaskPool,
 }
@@ -320,10 +340,17 @@ impl ServiceRegistry {
         dispatcher: &Arc<dispatcher::Dispatcher>,
     ) {
         let pending = core::mem::take(&mut *self.pending.lock());
-        for (service_id, service) in pending {
+        for (service_id, pending) in pending {
             // Validated at build; a failure here is a bug, not a config error.
             if let Err(e) = self
-                .register(&service_id, service, node_ids, rib, dispatcher)
+                .register(
+                    &service_id,
+                    pending.service,
+                    pending.init,
+                    node_ids,
+                    rib,
+                    dispatcher,
+                )
                 .await
             {
                 error!("Failed to activate configured service {service_id}: {e}");
@@ -355,6 +382,7 @@ impl ServiceRegistry {
         self: &Arc<Self>,
         service_id: hardy_bpv7::eid::Service,
         service: Arc<dyn services::Service>,
+        init: ServiceInit,
         node_ids: &node_ids::NodeIds,
         rib: &Arc<routing::Rib>,
         dispatcher: &Arc<dispatcher::Dispatcher>,
@@ -362,6 +390,7 @@ impl ServiceRegistry {
         self.register(
             &service_id,
             ServiceImpl::LowLevel(service),
+            init,
             node_ids,
             rib,
             dispatcher,
@@ -373,6 +402,7 @@ impl ServiceRegistry {
         self: &Arc<Self>,
         service_id: hardy_bpv7::eid::Service,
         application: Arc<dyn services::Application>,
+        init: ServiceInit,
         node_ids: &node_ids::NodeIds,
         rib: &Arc<routing::Rib>,
         dispatcher: &Arc<dispatcher::Dispatcher>,
@@ -380,6 +410,7 @@ impl ServiceRegistry {
         self.register(
             &service_id,
             ServiceImpl::Application(application),
+            init,
             node_ids,
             rib,
             dispatcher,
@@ -391,12 +422,13 @@ impl ServiceRegistry {
     pub async fn register_dynamic_service(
         self: &Arc<Self>,
         service: Arc<dyn services::Service>,
+        init: ServiceInit,
         node_ids: &node_ids::NodeIds,
         rib: &Arc<routing::Rib>,
         dispatcher: &Arc<dispatcher::Dispatcher>,
     ) -> services::Result<Eid> {
         let service_id = self.allocate_dynamic_id();
-        self.register_service(service_id, service, node_ids, rib, dispatcher)
+        self.register_service(service_id, service, init, node_ids, rib, dispatcher)
             .await
     }
 
@@ -404,12 +436,13 @@ impl ServiceRegistry {
     pub async fn register_dynamic_application(
         self: &Arc<Self>,
         application: Arc<dyn services::Application>,
+        init: ServiceInit,
         node_ids: &node_ids::NodeIds,
         rib: &Arc<routing::Rib>,
         dispatcher: &Arc<dispatcher::Dispatcher>,
     ) -> services::Result<Eid> {
         let service_id = self.allocate_dynamic_id();
-        self.register_application(service_id, application, node_ids, rib, dispatcher)
+        self.register_application(service_id, application, init, node_ids, rib, dispatcher)
             .await
     }
 
@@ -422,6 +455,7 @@ impl ServiceRegistry {
         self: &Arc<Self>,
         service_id: &hardy_bpv7::eid::Service,
         service: ServiceImpl,
+        init: ServiceInit,
         node_ids: &node_ids::NodeIds,
         rib: &Arc<routing::Rib>,
         dispatcher: &Arc<dispatcher::Dispatcher>,
@@ -440,7 +474,7 @@ impl ServiceRegistry {
         // channel's creation-time poll recovers any DeliverPending bundles
         // left over from a previous registration under the same EID.
         let (tx, rx) = dispatcher.new_delivery_channel(&eid);
-        let service = Service::new(service, service_id.clone(), eid.clone(), tx);
+        let service = Service::new(service, service_id.clone(), eid.clone(), tx, init);
         {
             let mut services = self.services.lock();
             if services.contains_key(service_id) {
@@ -507,8 +541,8 @@ impl ServiceRegistry {
         service.cancel.cancel();
 
         // Close the delivery queue: the consumer finishes its in-flight
-        // delivery and exits; queued bundles are swept to WaitingForService
-        // by the RIB removal below.
+        // deliveries and exits; queued bundles are swept to
+        // WaitingForService by the RIB removal below.
         service.close_queue();
 
         let eid = service.eid().clone();
@@ -583,12 +617,16 @@ mod tests {
 
         // First registration should succeed
         let app1 = Arc::new(TestApp::new());
-        let result = bpa.register_application(svc_id.clone(), app1).await;
+        let result = bpa
+            .register_application(svc_id.clone(), app1, ServiceInit::default())
+            .await;
         assert!(result.is_ok(), "First registration should succeed");
 
         // Second registration with the same service number should fail
         let app2 = Arc::new(TestApp::new());
-        let result = bpa.register_application(svc_id, app2).await;
+        let result = bpa
+            .register_application(svc_id, app2, ServiceInit::default())
+            .await;
         assert!(
             matches!(result, Err(services::Error::ServiceIdInUse(ref id)) if id == "42"),
             "Duplicate registration should return ServiceIdInUse, got: {result:?}"
@@ -608,7 +646,9 @@ mod tests {
 
         // Register
         let app1 = Arc::new(TestApp::new());
-        let result = bpa.register_application(svc_id.clone(), app1.clone()).await;
+        let result = bpa
+            .register_application(svc_id.clone(), app1.clone(), ServiceInit::default())
+            .await;
         assert!(result.is_ok());
 
         // Unregister via the sink
@@ -623,7 +663,9 @@ mod tests {
 
         // Re-registration with the same service number should now succeed
         let app2 = Arc::new(TestApp::new());
-        let result = bpa.register_application(svc_id, app2).await;
+        let result = bpa
+            .register_application(svc_id, app2, ServiceInit::default())
+            .await;
         assert!(
             result.is_ok(),
             "Re-registration after cleanup should succeed, got: {result:?}"
@@ -679,6 +721,7 @@ mod tests {
             builder.insert(
                 hardy_bpv7::eid::Service::Ipn(0),
                 ServiceImpl::LowLevel(Arc::new(TestService)),
+                ServiceInit::default(),
             ),
             Err(services::Error::AdministrativeEndpoint(_))
         ));
@@ -686,6 +729,7 @@ mod tests {
             builder.insert(
                 hardy_bpv7::eid::Service::Dtn("".into()),
                 ServiceImpl::LowLevel(Arc::new(TestService)),
+                ServiceInit::default(),
             ),
             Err(services::Error::AdministrativeEndpoint(_))
         ));
@@ -696,6 +740,7 @@ mod tests {
                 .insert(
                     hardy_bpv7::eid::Service::Ipn(1),
                     ServiceImpl::LowLevel(Arc::new(TestService)),
+                    ServiceInit::default(),
                 )
                 .is_ok()
         );
