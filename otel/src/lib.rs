@@ -8,20 +8,36 @@ OTLP/gRPC. The [`init`] function wires up providers, installs a
 implementation flushes and shuts down every provider cleanly.
 */
 
+use std::env;
+
 use opentelemetry::{KeyValue, global, metrics::MeterProvider, trace::TracerProvider};
 use opentelemetry_sdk::{
-    Resource, logs::SdkLoggerProvider, metrics::SdkMeterProvider, trace::SdkTracerProvider,
+    Resource,
+    logs::SdkLoggerProvider,
+    metrics::SdkMeterProvider,
+    trace::{SdkTracer, SdkTracerProvider},
 };
 use opentelemetry_semantic_conventions::{SCHEMA_URL, resource::SERVICE_VERSION};
-use tracing_subscriber::{EnvFilter, Layer, layer::SubscriberExt, util::SubscriberInitExt};
+use tracing::Subscriber;
+use tracing_opentelemetry::OpenTelemetryLayer;
+use tracing_subscriber::{
+    EnvFilter, Layer, filter::Filtered, layer::SubscriberExt, registry::LookupSpan,
+    util::SubscriberInitExt,
+};
 
 mod metrics_otel;
 
 fn endpoint_configured() -> bool {
-    std::env::var_os("OTEL_EXPORTER_OTLP_ENDPOINT").is_some()
-        || std::env::var_os("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT").is_some()
-        || std::env::var_os("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT").is_some()
-        || std::env::var_os("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT").is_some()
+    traces_endpoint_configured()
+        || env::var_os("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT").is_some()
+        || env::var_os("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT").is_some()
+}
+
+// Whether an endpoint that receives traces is configured: the common one or
+// the traces-specific one.
+fn traces_endpoint_configured() -> bool {
+    env::var_os("OTEL_EXPORTER_OTLP_ENDPOINT").is_some()
+        || env::var_os("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT").is_some()
 }
 
 fn init_tracer(resource: &Resource) -> SdkTracerProvider {
@@ -91,6 +107,55 @@ fn init_logs(resource: &Resource) -> SdkLoggerProvider {
         .build()
 }
 
+// To prevent a telemetry-induced-telemetry loop, OpenTelemetry's own internal
+// logging is properly suppressed. However, logs emitted by external components
+// (such as reqwest, tonic, etc.) are not suppressed as they do not propagate
+// OpenTelemetry context. Until this issue is addressed
+// (https://github.com/open-telemetry/opentelemetry-rust/issues/2877),
+// filtering like this is the best way to suppress such logs.
+//
+// Note: This filtering will also drop logs from these components even when
+// they are used outside of the OTLP Exporter.
+const SUPPRESSED_CRATES: &[&str] = &[
+    "reqwest",
+    "tonic",
+    "tower",
+    "h2",
+    "hyper_util",
+    "opentelemetry_otlp",
+    "opentelemetry_sdk",
+];
+
+fn add_common_filters(filter: EnvFilter) -> EnvFilter {
+    SUPPRESSED_CRATES.iter().fold(filter, |f, crate_name| {
+        f.add_directive(format!("{crate_name}=off").parse().unwrap())
+    })
+}
+
+// The span-export layer, or `None` when no traces endpoint is configured.
+//
+// The layer enables every span and event its filter lets through, whatever
+// the log level, and records each one: unfiltered, that includes h2's and
+// tonic's per-frame spans on every gRPC connection, a sixth of a busy BPA's
+// CPU. So it exists only when spans have somewhere to go, and drops the
+// crates the console layer drops, OpenTelemetry's own included. It keeps no
+// level ceiling: spans exist only in `instrument` builds, whose users want
+// them all.
+fn span_layer<S>(
+    tracer_provider: &SdkTracerProvider,
+    traces_endpoint: bool,
+) -> Option<Filtered<OpenTelemetryLayer<S, SdkTracer>, EnvFilter, S>>
+where
+    S: Subscriber + for<'span> LookupSpan<'span>,
+{
+    traces_endpoint.then(|| {
+        let tracer = tracer_provider.tracer("tracing-otel-subscriber");
+        let filter = add_common_filters(EnvFilter::new("trace"))
+            .add_directive("opentelemetry=off".parse().unwrap());
+        OpenTelemetryLayer::new(tracer).with_filter(filter)
+    })
+}
+
 /// Initialize OpenTelemetry tracing, metrics, and logging providers.
 ///
 /// Sets up OTLP/gRPC exporters for traces, metrics, and logs, installs a
@@ -98,6 +163,10 @@ fn init_logs(resource: &Resource) -> SdkLoggerProvider {
 /// OpenTelemetry bridge layer, and registers a `metrics` recorder backed by
 /// OpenTelemetry. The returned [`OtelGuard`] must be held for the lifetime
 /// of the application; dropping it flushes and shuts down all providers.
+///
+/// Spans are exported only when `OTEL_EXPORTER_OTLP_ENDPOINT` or
+/// `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set: without one, no span is
+/// recorded for export at all.
 ///
 /// The log level defaults to `level` but can be overridden via the
 /// `RUST_LOG` environment variable.
@@ -124,31 +193,6 @@ pub fn init(pkg_name: &'static str, pkg_ver: &'static str, level: tracing::Level
     let otel_layer =
         opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge::new(&logger_provider);
 
-    // To prevent a telemetry-induced-telemetry loop, OpenTelemetry's own internal
-    // logging is properly suppressed. However, logs emitted by external components
-    // (such as reqwest, tonic, etc.) are not suppressed as they do not propagate
-    // OpenTelemetry context. Until this issue is addressed
-    // (https://github.com/open-telemetry/opentelemetry-rust/issues/2877),
-    // filtering like this is the best way to suppress such logs.
-    //
-    // Note: This filtering will also drop logs from these components even when
-    // they are used outside of the OTLP Exporter.
-    const SUPPRESSED_CRATES: &[&str] = &[
-        "reqwest",
-        "tonic",
-        "tower",
-        "h2",
-        "hyper_util",
-        "opentelemetry_otlp",
-        "opentelemetry_sdk",
-    ];
-
-    let add_common_filters = |filter: EnvFilter| -> EnvFilter {
-        SUPPRESSED_CRATES.iter().fold(filter, |f, crate_name| {
-            f.add_directive(format!("{crate_name}=off").parse().unwrap())
-        })
-    };
-
     let filter_otel = add_common_filters(make_filter());
     let otel_layer = otel_layer.with_filter(filter_otel);
 
@@ -156,9 +200,9 @@ pub fn init(pkg_name: &'static str, pkg_ver: &'static str, level: tracing::Level
         add_common_filters(make_filter()).add_directive("opentelemetry=off".parse().unwrap());
     let fmt_layer = tracing_subscriber::fmt::layer().with_filter(filter_fmt);
 
-    let tracer = tracer_provider.tracer("tracing-otel-subscriber");
+    let span_layer = span_layer(&tracer_provider, traces_endpoint_configured());
 
-    // Initialize the tracing subscriber with the OpenTelemetry layer and the
+    // Initialize the tracing subscriber with the OpenTelemetry layers and the
     // Fmt layer.
     tracing_subscriber::registry()
         .with(otel_layer)
@@ -166,7 +210,7 @@ pub fn init(pkg_name: &'static str, pkg_ver: &'static str, level: tracing::Level
         // .with(tracing_opentelemetry::MetricsLayer::new(
         //     meter_provider.clone(),
         // ))
-        .with(tracing_opentelemetry::OpenTelemetryLayer::new(tracer))
+        .with(span_layer)
         .init();
 
     OtelGuard {
@@ -233,5 +277,73 @@ impl Drop for OtelGuard {
                 eprintln!("Warning: OTEL logger provider did not shut down cleanly: {e}");
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use opentelemetry_sdk::{
+        error::OTelSdkResult,
+        trace::{SpanData, SpanExporter},
+    };
+    use tracing::{dispatcher, info_span};
+    use tracing_subscriber::Registry;
+
+    use super::*;
+
+    // Records the name of every span exported through it.
+    #[derive(Clone, Debug, Default)]
+    struct RecordingExporter(Arc<Mutex<Vec<String>>>);
+
+    impl SpanExporter for RecordingExporter {
+        async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+            self.0
+                .lock()
+                .unwrap()
+                .extend(batch.into_iter().map(|span| span.name.into_owned()));
+            Ok(())
+        }
+    }
+
+    // Builds the subscriber `init` builds around `span_layer`, opens one span
+    // from this crate and one as h2 opens its per-frame spans, and returns
+    // the names of the spans exported, plus whether the subscriber enables
+    // the h2 span at all.
+    fn exported_spans(traces_endpoint: bool) -> (Vec<String>, bool) {
+        let exporter = RecordingExporter::default();
+        let tracer_provider = SdkTracerProvider::builder()
+            .with_simple_exporter(exporter.clone())
+            .build();
+        let subscriber = Registry::default().with(span_layer(&tracer_provider, traces_endpoint));
+
+        let h2_enabled = dispatcher::with_default(&subscriber.into(), || {
+            drop(info_span!("hardy_operation"));
+            let h2 = info_span!(target: "h2::proto::streams", "frame");
+            let enabled = !h2.is_disabled();
+            drop(h2);
+            enabled
+        });
+        tracer_provider.force_flush().unwrap();
+        let names = exporter.0.lock().unwrap().clone();
+        (names, h2_enabled)
+    }
+
+    // With a traces endpoint, spans are exported, except h2's, which the
+    // subscriber does not even enable.
+    #[test]
+    fn spans_export_without_h2_when_a_traces_endpoint_is_configured() {
+        let (names, h2_enabled) = exported_spans(true);
+        assert_eq!(names, ["hardy_operation"]);
+        assert!(!h2_enabled);
+    }
+
+    // Without a traces endpoint, no span layer is installed, so no span is
+    // recorded for export.
+    #[test]
+    fn no_span_is_exported_without_a_traces_endpoint() {
+        let (names, _) = exported_spans(false);
+        assert_eq!(names, Vec::<String>::new());
     }
 }

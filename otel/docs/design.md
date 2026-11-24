@@ -65,19 +65,22 @@ The `metrics` crate's `GaugeFn` trait requires `increment(f64)` and `decrement(f
 
 A common problem with OpenTelemetry integration is telemetry-induced-telemetry: the OTLP exporter uses HTTP/gRPC, which generates its own logs and traces, which get exported, creating an infinite loop.
 
-The library filters out logs from crates used by the exporters:
-- `reqwest`, `tonic`, `tower`, `h2` - HTTP/gRPC stack
-- `opentelemetry` - Internal OpenTelemetry logs (on console output only)
+The library filters out logs and spans from crates used by the exporters, in the log, console and span export layers:
+- `reqwest`, `tonic`, `tower`, `h2`, `hyper_util` - HTTP/gRPC stack
+- `opentelemetry_otlp`, `opentelemetry_sdk` - the exporters themselves
+- `opentelemetry` - Internal OpenTelemetry logs (console and span export only)
 
 This filtering is applied via `EnvFilter` directives. The trade-off is that logs from these crates are suppressed even when used outside the exporter context.
 
-### Unfiltered Span Export
+### Span Export Only With a Traces Endpoint
 
-The `OpenTelemetryLayer` (span → trace export) has no level filter, unlike the log and console layers. This is intentional because span instrumentation is gated behind the opt-in `instrument` cargo feature — when disabled (the default), `#[cfg_attr(feature = "instrument", instrument(...))]` compiles away and no spans are created.
+The `OpenTelemetryLayer` (span → trace export) is installed only when `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set. A layer enables every span and event its filter lets through, and this one records each into an SDK span: unfiltered, it enabled the h2 and tonic per-frame trace spans and events of every gRPC connection, whatever the log level, which cost about a sixth of a busy BPA's CPU with no collector to receive them. When installed, it drops the same transport and OpenTelemetry crates as the console layer.
+
+It has no level filter, unlike the log and console layers. This is intentional because span instrumentation is gated behind the opt-in `instrument` cargo feature — when disabled (the default), `#[cfg_attr(feature = "instrument", instrument(...))]` compiles away and no spans are created.
 
 When `instrument` is enabled for debugging or profiling, all ~115 instrumented functions export spans to the collector. On a busy node this can generate significant trace volume. Trace volume should be controlled at the collector (via sampling or filtering pipelines) rather than at the application, since users enabling `instrument` typically want full visibility. The `SdkTracerProvider` also supports application-side sampling if needed (see the commented-out sampler configuration in `init_tracer`).
 
-The longer-term intent is to support programmatic per-bundle tracing, where a filter inspects bundle content and sets metadata to mark individual bundles for tracing. Only marked bundles generate trace spans as they flow through the processing pipeline. This selective approach avoids the overhead of blanket instrumentation while providing full end-to-end visibility for bundles of interest. The unfiltered span export layer supports this model — every span for a traced bundle must reach the collector without being sampled away.
+The longer-term intent is to support programmatic per-bundle tracing, where a filter inspects bundle content and sets metadata to mark individual bundles for tracing. Only marked bundles generate trace spans as they flow through the processing pipeline. This selective approach avoids the overhead of blanket instrumentation while providing full end-to-end visibility for bundles of interest. The span export layer, which has no level filter, supports this model — every span for a traced bundle must reach the collector without being sampled away.
 
 ### Batch vs Periodic Export
 

@@ -19,8 +19,7 @@ This provides:
 - **OTLP/HTTP** on port 4318 (alternative)
 - **Loki** for log storage, **Tempo** for traces, **Mimir** for metrics
 
-Then start Hardy — it will automatically export telemetry to
-`localhost:4317`.
+Then start Hardy — it will automatically export logs and metrics to `localhost:4317`. To export traces as well, set `OTEL_EXPORTER_OTLP_ENDPOINT` (see below).
 
 ## Configuration
 
@@ -34,7 +33,7 @@ environment variable:
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP collector address. | `http://localhost:4317` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP collector address. Traces are exported only when this or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set. | `http://localhost:4317` |
 | `OTEL_SERVICE_NAME` | Service name reported in telemetry. | Binary name |
 
 ### Log Levels
@@ -66,6 +65,8 @@ filter logs.
 Hardy emits distributed traces covering bundle processing operations.
 Each trace represents the lifecycle of a bundle through the BPA
 pipeline: ingestion, validation, filtering, dispatch, and egress.
+
+Spans are created only in builds with the `instrument` cargo feature, and exported only when `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set; without either, no span is recorded for export.
 
 Traces are viewable in Grafana via the Tempo data source.
 
