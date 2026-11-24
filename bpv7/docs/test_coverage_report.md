@@ -49,6 +49,8 @@ All LLRs assigned to this module pass (15 pass, 1 N/A, 1 withdrawn).
 | `test_encrypt_then_sign_fails` | `tests/rfc9173.rs` | Constraint: can't sign encrypted block |
 | `test_signature_tamper_detection` | `tests/rfc9173.rs` | Integrity verification failure |
 | `test_sign_primary_block_with_crc*` | `tests/rfc9173.rs` | Primary block signing + CRC interaction |
+| `check_values`, `digest_matches_reference_*`, `piecewise_push_*`, `push_zeros_*`, `built_bundle_crcs_*` | `tests/crc.rs` | CRC-16/X-25 and CRC-32C check values; agreement with the bit-at-a-time reference at every length and alignment, piecewise and with the CRC field zeroed (LLR 1.1.21, 1.1.22) |
+| `table_crc32c_*` | `crc.rs` | The `no_std` slice-by-16 CRC-32C against the reference |
 | 5 more constraint tests | `tests/rfc9173.rs` | Removal, re-add, error paths |
 
 **Total: 110 test functions (78 unit, 32 integration)**

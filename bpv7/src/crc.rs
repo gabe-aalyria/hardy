@@ -3,17 +3,85 @@ This module provides functionality for handling Cyclic Redundancy Checks (CRCs)
 for bundles, as specified in RFC 9171. It supports different CRC types and
 provides functions for parsing and validating CRCs from incoming bundles, as
 well as appending CRCs to outgoing bundles.
+
+Every byte of every block that carries a CRC passes through it, so the
+implementations are chosen for throughput:
+
+- CRC-32C uses the `crc32c` crate with the `std` feature: the SSE4.2 or ARMv8
+  CRC instructions, detected at runtime, with a software fallback. Without
+  `std` it uses a slice-by-16 table.
+- CRC-16/X-25 always uses a slice-by-16 table.
 */
 
 use alloc::vec::Vec;
 
+// `::crc` is the external crate, not this module. Its `Digest` is aliased
+// because this module defines its own.
+#[cfg(any(test, not(feature = "std")))]
+use ::crc::CRC_32_ISCSI;
+use ::crc::{CRC_16_IBM_SDLC, Crc, Digest as TableDigest, Table};
+#[cfg(feature = "std")]
+use crc32c::crc32c_append;
 use hardy_cbor::{
     decode::FromCbor,
     encode::{Encoder, ToCbor},
 };
 use thiserror::Error;
-const X25: ::crc::Crc<u16> = ::crc::Crc::<u16>::new(&::crc::CRC_16_IBM_SDLC);
-const CASTAGNOLI: ::crc::Crc<u32> = ::crc::Crc::<u32>::new(&::crc::CRC_32_ISCSI);
+
+// CRC-16/X-25, slice-by-16 (16 tables of 256 entries).
+static X25: Crc<u16, Table<16>> = Crc::<u16, Table<16>>::new(&CRC_16_IBM_SDLC);
+
+// CRC-32C, slice-by-16: the implementation without `std`.
+#[cfg(any(test, not(feature = "std")))]
+static CASTAGNOLI: Crc<u32, Table<16>> = Crc::<u32, Table<16>>::new(&CRC_32_ISCSI);
+
+// The running CRC-32C state with `std`.
+#[cfg(feature = "std")]
+type Crc32c = HwCrc32c;
+
+// The running CRC-32C state without `std`.
+#[cfg(not(feature = "std"))]
+type Crc32c = TableCrc32c;
+
+// CRC-32C through the `crc32c` crate: hardware instructions where the CPU
+// has them (detected at runtime), its own software fallback elsewhere. Holds
+// the CRC of the bytes so far, which `crc32c_append` extends.
+#[cfg(feature = "std")]
+struct HwCrc32c(u32);
+
+#[cfg(feature = "std")]
+impl HwCrc32c {
+    fn new() -> Self {
+        Self(0)
+    }
+
+    fn update(&mut self, data: &[u8]) {
+        self.0 = crc32c_append(self.0, data);
+    }
+
+    fn finalize(self) -> u32 {
+        self.0
+    }
+}
+
+// CRC-32C through the slice-by-16 table, for targets without `std`.
+#[cfg(any(test, not(feature = "std")))]
+struct TableCrc32c(TableDigest<'static, u32, Table<16>>);
+
+#[cfg(any(test, not(feature = "std")))]
+impl TableCrc32c {
+    fn new() -> Self {
+        Self(CASTAGNOLI.digest())
+    }
+
+    fn update(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+
+    fn finalize(self) -> u32 {
+        self.0.finalize()
+    }
+}
 
 /// Errors that can occur during CRC processing.
 #[derive(Error, Debug)]
@@ -136,8 +204,8 @@ pub struct Digest {
 }
 
 enum DigestState {
-    Crc16(::crc::Digest<'static, u16>),
-    Crc32(::crc::Digest<'static, u32>),
+    Crc16(TableDigest<'static, u16, Table<16>>),
+    Crc32(Crc32c),
 }
 
 impl Digest {
@@ -147,7 +215,7 @@ impl Digest {
     pub fn new(crc_type: CrcType) -> Result<Self, Error> {
         let state = match crc_type {
             CrcType::CRC16_X25 => DigestState::Crc16(X25.digest()),
-            CrcType::CRC32_CASTAGNOLI => DigestState::Crc32(CASTAGNOLI.digest()),
+            CrcType::CRC32_CASTAGNOLI => DigestState::Crc32(Crc32c::new()),
             CrcType::None => return Err(Error::UnexpectedCrcValue),
             CrcType::Unrecognised(t) => return Err(Error::InvalidType(t)),
         };
@@ -212,6 +280,72 @@ impl Digest {
         match self.state {
             DigestState::Crc16(d) => d.finalize().to_be_bytes().to_vec(),
             DigestState::Crc32(d) => d.finalize().to_be_bytes().to_vec(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ::crc::NoTable;
+
+    use super::*;
+
+    // The bit-at-a-time reference: the crc crate's catalogue definition,
+    // computed with no lookup table.
+    const REFERENCE: Crc<u32, NoTable> = Crc::<u32, NoTable>::new(&CRC_32_ISCSI);
+
+    // Deterministic test data (xorshift32, not cryptographic).
+    fn test_bytes(len: usize) -> Vec<u8> {
+        let mut state = 0x9E37_79B9_u32;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect()
+    }
+
+    fn table_crc32c(pieces: &[&[u8]]) -> u32 {
+        let mut crc = TableCrc32c::new();
+        for piece in pieces {
+            crc.update(piece);
+        }
+        crc.finalize()
+    }
+
+    // The no_std CRC-32C (slice-by-16) yields the catalogue check value.
+    #[test]
+    fn table_crc32c_check_value() {
+        assert_eq!(table_crc32c(&[b"123456789"]), 0xE306_9283);
+    }
+
+    // The no_std CRC-32C agrees with the bit-at-a-time reference at every
+    // length up to three 16-byte strides past 512, and at every alignment.
+    #[test]
+    fn table_crc32c_matches_reference() {
+        let data = test_bytes(600);
+        for offset in 0..16 {
+            for len in 0..=data.len() - offset {
+                let input = &data[offset..offset + len];
+                assert_eq!(
+                    table_crc32c(&[input]),
+                    REFERENCE.checksum(input),
+                    "offset {offset}, length {len}"
+                );
+            }
+        }
+    }
+
+    // Splitting the input anywhere leaves the no_std CRC-32C unchanged.
+    #[test]
+    fn table_crc32c_piecewise_matches_one_shot() {
+        let data = test_bytes(100);
+        let expected = REFERENCE.checksum(&data);
+        for split in 0..=data.len() {
+            let (head, tail) = data.split_at(split);
+            assert_eq!(table_crc32c(&[head, tail]), expected, "split at {split}");
         }
     }
 }
