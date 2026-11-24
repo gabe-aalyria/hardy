@@ -131,6 +131,9 @@ impl GrpcServer {
         )
         .with_nodelay(Some(true));
         tonic::transport::Server::builder()
+            .initial_stream_window_size(STREAM_WINDOW_SIZE)
+            .initial_connection_window_size(CONNECTION_WINDOW_SIZE)
+            .max_frame_size(MAX_FRAME_SIZE)
             .add_routes(self.routes)
             .add_service(health_service)
             .serve_with_incoming_shutdown(incoming, cancel.cancelled())

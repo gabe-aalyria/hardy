@@ -216,8 +216,9 @@ pub async fn register_cla(
     cla: Arc<dyn hardy_bpa::cla::Cla>,
     init: hardy_bpa::cla::ClaInit,
 ) -> hardy_bpa::cla::Result<Vec<hardy_bpv7::eid::NodeId>> {
-    let mut cla_client = cla_client::ClaClient::connect(grpc_addr.clone())
+    let mut cla_client = connect_channel(grpc_addr.clone())
         .await
+        .map(cla_client::ClaClient::new)
         .map_err(|e| {
             error!("Failed to connect to gRPC server '{grpc_addr}': {e}");
             hardy_bpa::cla::Error::Internal(e.into())

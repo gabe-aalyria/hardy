@@ -191,6 +191,12 @@ The gRPC layer is where the BPA's trust boundary sits. Two deployment modes exis
 
 The `bpa/` crate remains security-agnostic: authentication and authorization belong to the gRPC front end.
 
+### HTTP/2 Flow Control
+
+A registration is one long-lived bidirectional stream, so every bundle a CLA or service exchanges with the BPA crosses one HTTP/2 stream, and a sender may have at most a window's worth of unacknowledged data in flight. hyper's default windows (1 MiB per stream on the server, 2 MiB on the client) are smaller than one large bundle, so each message waited on several round trips of `WINDOW_UPDATE`s. The server and every client (`connect_channel`) therefore advertise a stream window of twice `MAX_MESSAGE_SIZE` (32 MiB) and a connection window of four times it (64 MiB), so a full-size message can be in flight while the previous one is consumed. They also accept 1 MiB frames, which leaves throughput unchanged but cuts the per-frame CPU of large messages.
+
+The windows bound the data a peer may send that the receiver has not consumed: up to 64 MiB buffered per connection, in each direction, when a consumer stalls.
+
 ### Error Handling via google.rpc.Status
 
 Errors are embedded in the stream as `google.rpc.Status` messages rather than terminating the stream. This allows granular error reporting for individual operations. Fatal errors (like registration failure) close the stream.

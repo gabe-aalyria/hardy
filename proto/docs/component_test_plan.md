@@ -132,6 +132,15 @@ Unregistration does not use explicit protocol messages. Closing the stream is th
 | **SRV-03** | **Sink unavailable after unregister** | Sink has been taken. | `sink()` returns `Err(Unavailable)`. | Implemented |
 | **SRV-04** | **Spin lock not held across await** | `unregister()` called, BPA callback re-enters `on_unregister()`. | No deadlock. Spin lock released before `sink.unregister().await`. | Implemented |
 
+### Suite 8: HTTP/2 Settings
+
+*Objective: Verify both ends of the BPA's gRPC links advertise the BPA's HTTP/2 flow-control windows (`STREAM_WINDOW_SIZE`, `CONNECTION_WINDOW_SIZE`) and frame size (`MAX_FRAME_SIZE`), read as raw frames off the wire.*
+
+| Test ID | Scenario | Setup | Expected Behavior | Status |
+| ----- | ----- | ----- | ----- | ----- |
+| **H2-01** | **Client channel settings** | A TCP listener stands in for the BPA; a client channel connects to it. | After the preface, the client's first SETTINGS carry `INITIAL_WINDOW_SIZE = STREAM_WINDOW_SIZE` and `MAX_FRAME_SIZE`, and its connection `WINDOW_UPDATE` raises the connection window to `CONNECTION_WINDOW_SIZE`. | Implemented |
+| **H2-02** | **Server settings** | A gRPC server over a real BPA; a raw client sends the preface and an empty SETTINGS frame. | The server's first SETTINGS and connection `WINDOW_UPDATE` advertise the same three values. | Implemented |
+
 ## 4. Execution Strategy
 
 These tests are implemented as integration tests within the `hardy-proto` package.
@@ -143,5 +152,6 @@ These tests are implemented as integration tests within the `hardy-proto` packag
 * **Suite 5 (Error handling):** `src/client/routing.rs` unit tests (ERR-CLI-02/03/04)
 * **Suite 6 (Lifecycle):** `tests/lifecycle_tests.rs` — paired mock client/server
 * **Suite 7 (Server proxy handlers):** `src/server/routing.rs` unit tests (SRV-02/03/04)
+* **Suite 8 (HTTP/2 settings):** `src/lib.rs` unit test (H2-01, which needs the crate-internal `connect_channel`) and `tests/http2.rs` (H2-02)
 * **Command:** `cargo test -p hardy-proto`
 * **Dependencies:** `tokio`, `tonic`, `proptest` (optional for fuzzing inputs).

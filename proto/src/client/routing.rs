@@ -92,8 +92,9 @@ pub async fn register_routing_agent(
     name: String,
     agent: Arc<dyn hardy_bpa::routing::RoutingAgent>,
 ) -> hardy_bpa::routing::Result<Vec<hardy_bpv7::eid::NodeId>> {
-    let mut client = routing_agent_client::RoutingAgentClient::connect(grpc_addr.clone())
+    let mut client = connect_channel(grpc_addr.clone())
         .await
+        .map(routing_agent_client::RoutingAgentClient::new)
         .map_err(|e| {
             error!("Failed to connect to gRPC server '{grpc_addr}': {e}");
             hardy_bpa::routing::Error::Internal(e.into())
