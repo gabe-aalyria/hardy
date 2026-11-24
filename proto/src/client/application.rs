@@ -223,8 +223,9 @@ pub async fn register_application_service(
     service: Arc<dyn hardy_bpa::services::Application>,
     init: ServiceInit,
 ) -> hardy_bpa::services::Result<eid::Eid> {
-    let mut app_client = application_client::ApplicationClient::connect(grpc_addr.clone())
+    let mut app_client = connect_channel(grpc_addr.clone())
         .await
+        .map(application_client::ApplicationClient::new)
         .map_err(|e| {
             error!("Failed to connect to gRPC server '{grpc_addr}': {e}");
             hardy_bpa::services::Error::Internal(e.into())

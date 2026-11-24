@@ -9,7 +9,7 @@
 
 ## 1. LLR Coverage Summary (Requirements Verification Matrix)
 
-The `hardy-proto` crate has no formal LLRs — it is internal gRPC infrastructure. The table below maps functional areas to their verification status. All functional areas verified (7 pass).
+The `hardy-proto` crate has no formal LLRs — it is internal gRPC infrastructure. The table below maps functional areas to their verification status. All functional areas verified (8 pass).
 
 | LLR | Feature | Result | Test | Part 4 Ref |
 | :--- | :--- | :--- | :--- | :--- |
@@ -20,6 +20,7 @@ The `hardy-proto` crate has no formal LLRs — it is internal gRPC infrastructur
 | **—** | Error handling (premature close, duplicate response, invalid sequence) | Pass | `err_cli_02..04` | — |
 | **—** | Unregistration and lifecycle (client-init, BPA-init, drop, crash, simultaneous, exactly-once) | Pass | `life_01..06` | — |
 | **—** | Server proxy handlers (sink availability, lock safety) | Pass | `srv_02..04` | — |
+| **—** | HTTP/2 flow-control windows and frame size advertised by client and server | Pass | `a_client_channel_advertises_the_bpa_settings`, `the_server_advertises_the_bpa_settings` | — |
 
 ## 2. Test Inventory
 
@@ -99,6 +100,13 @@ These are unit tests on the `RemoteRoutingAgent` struct. SRV-01 (Registration ha
 | `a_taken_service_id_is_already_exists` | SRV-08 | Raw registration of a taken id ends the stream with AlreadyExists on both endpoints |
 | `a_zero_lane_count_rejects_the_registration` | SRV-07 | Raw `lane_count: 0` registrations end the stream with InvalidArgument on both endpoints; nothing registers |
 
+### Suite 8: HTTP/2 Settings (unit test in `src/lib.rs`, `tests/http2.rs`)
+
+| Test Function | Test ID | Scope |
+| :--- | :--- | :--- |
+| `a_client_channel_advertises_the_bpa_settings` | H2-01 | A client channel's first SETTINGS and connection WINDOW_UPDATE carry the BPA's windows and frame size |
+| `the_server_advertises_the_bpa_settings` | H2-02 | The gRPC server's first SETTINGS and connection WINDOW_UPDATE carry the same values |
+
 ## 3. Coverage vs Plan
 
 | Suite | Area | Planned | Implemented | Status |
@@ -110,7 +118,8 @@ These are unit tests on the `RemoteRoutingAgent` struct. SRV-01 (Registration ha
 | 5 | Error Handling | 3 | 3 | **Complete** |
 | 6 | Unregistration & Lifecycle | 6 | 6 | **Complete** |
 | 7 | Server Proxy Handlers | 3 | 3 | **Complete** |
-| | **Total** | **31** | **31** | **100%** |
+| 8 | HTTP/2 Settings | 2 | 2 | **Complete** |
+| | **Total** | **33** | **33** | **100%** |
 
 ## 4. Line Coverage
 
@@ -172,4 +181,4 @@ The lowest-covered files are the Application and Service client proxies — thei
 
 ## 7. Conclusion
 
-The `hardy-proto` crate has 31 tests covering all 7 functional areas at 100% plan coverage. Line coverage is 80.4% (1280/1593 lines). The core proxy infrastructure and routing modules have the highest coverage (87-90%), while Application and Service client proxies are lower (57-70%) due to untested server-push error branches. The lifecycle test suite (6 tests) provides thorough verification of the unregistration protocol including concurrent, crash, and drop scenarios.
+The `hardy-proto` crate has 33 tests covering all 8 functional areas at 100% plan coverage. Line coverage is 80.4% (1280/1593 lines). The core proxy infrastructure and routing modules have the highest coverage (87-90%), while Application and Service client proxies are lower (57-70%) due to untested server-push error branches. The lifecycle test suite (6 tests) provides thorough verification of the unregistration protocol including concurrent, crash, and drop scenarios.
