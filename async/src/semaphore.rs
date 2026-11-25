@@ -62,6 +62,16 @@ impl Semaphore {
         )
     }
 
+    /// Takes a permit if one is available now, without waiting; returns
+    /// `None` when every permit is held.
+    pub fn try_acquire_owned(self: Arc<Self>) -> Option<OwnedSemaphorePermit> {
+        self.0
+            .clone()
+            .try_acquire_owned()
+            .ok()
+            .map(OwnedSemaphorePermit)
+    }
+
     /// The number of permits currently available.
     pub fn available_permits(&self) -> usize {
         self.0.available_permits()
@@ -90,5 +100,22 @@ mod tests {
 
         drop(first);
         assert!(poll!(third.as_mut()).is_ready());
+    }
+
+    // A try-acquire takes a free permit at once, returns None rather than
+    // waiting when the budget is spent, and succeeds again once a permit is
+    // dropped.
+    #[tokio::test]
+    async fn try_acquire_takes_only_a_free_permit() {
+        let budget = Arc::new(Semaphore::new(NonZeroUsize::new(1).unwrap()));
+
+        let first = budget.clone().try_acquire_owned();
+        assert!(first.is_some());
+        assert_eq!(budget.available_permits(), 0);
+        assert!(budget.clone().try_acquire_owned().is_none());
+
+        drop(first);
+        assert_eq!(budget.available_permits(), 1);
+        assert!(budget.clone().try_acquire_owned().is_some());
     }
 }

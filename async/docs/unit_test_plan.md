@@ -41,6 +41,7 @@ This document details the unit test cases for the `hardy-async` module. This cra
 | Test Scenario | Description | Source File | Input | Expected Output |
 | ----- | ----- | ----- | ----- | ----- |
 | **Permits Held Until Dropped** | Hold every permit; a further acquire waits until one is dropped. | `semaphore.rs` | `Semaphore::new(2)`, acquire 2, acquire a third | Third pending; ready once a held permit is dropped. |
+| **Try-Acquire Takes Only a Free Permit** | Try-acquire with a permit free, with none free, and after the held permit is dropped. | `semaphore.rs` | `Semaphore::new(1)`, `try_acquire_owned` three times, dropping the first permit before the third | `Some` (0 available), `None` without waiting, then `Some` again. |
 
 ### 2.3 sync::Mutex
 

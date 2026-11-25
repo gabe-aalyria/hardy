@@ -46,11 +46,12 @@ The `hardy-async` crate has no formal LLRs -- it is internal infrastructure. The
 | `test_bounded_pool_default_uses_available_parallelism` | Default constructor works, spawns and completes a task |
 | `test_bounded_pool_shutdown` | Spawn 4 cancellation-aware tasks, shutdown, verify all completed |
 
-#### Semaphore (`semaphore.rs`) -- 1 test, `#[tokio::test]`
+#### Semaphore (`semaphore.rs`) -- 2 tests, `#[tokio::test]`
 
 | Test Function | Scope |
 | :--- | :--- |
 | `permits_are_held_until_dropped` | Once every permit is held an acquire waits, and a dropped permit is handed back |
+| `try_acquire_takes_only_a_free_permit` | A try-acquire takes a free permit, returns `None` without waiting when none is free, and succeeds again once one is dropped |
 
 #### sync::Mutex / sync::RwLock (`sync/mod.rs`) -- 9 tests, `#[test]`
 
@@ -100,7 +101,7 @@ Cross-reference against [`UTP-ASYNC-01`](unit_test_plan.md):
 | TaskPool lifecycle (spawn, cancel, shutdown) | 3 | Complete |
 | Hierarchical cancellation | 2 | Complete |
 | Bounded concurrency | 3 | Complete |
-| Semaphore | 1 | Complete |
+| Semaphore | 2 | Complete |
 | sync::Mutex | 5 | Complete |
 | sync::RwLock | 5 | Complete |
 | sync::spin::Mutex | 4 | Complete |
@@ -110,7 +111,7 @@ Cross-reference against [`UTP-ASYNC-01`](unit_test_plan.md):
 | spawn! macro | 0 | Indirect (via consumers) |
 | Notify | 0 | Indirect (via consumers) |
 | time::sleep | 0 | Indirect (via consumers) |
-| **Total** | **25** | |
+| **Total** | **26** | |
 
 ## 4. Line Coverage
 
@@ -165,4 +166,4 @@ Tests use straightforward inline `#[test]` and `#[tokio::test]` modules within t
 
 ## 7. Conclusion
 
-The `hardy-async` crate has 25 unit tests with 76.1% line coverage (534/702 lines). Core modules are well-covered: `bounded_task_pool.rs` (97%), `sync/mod.rs` (97%), `sync/spin.rs` (90%), `task_pool.rs` (87%) (per-module figures from a previous detailed run). The untested modules (`notify.rs`, `signal.rs`, `time.rs`, `watcher.rs`) are thin wrappers over tokio/notify primitives exercised at the system level by consuming crates. The primary strength is thorough verification of the shutdown and concurrency-limiting semantics that are critical to Hardy's graceful shutdown behaviour.
+The `hardy-async` crate has 26 unit tests with 76.1% line coverage (534/702 lines). Core modules are well-covered: `bounded_task_pool.rs` (97%), `sync/mod.rs` (97%), `sync/spin.rs` (90%), `task_pool.rs` (87%) (per-module figures from a previous detailed run). The untested modules (`notify.rs`, `signal.rs`, `time.rs`, `watcher.rs`) are thin wrappers over tokio/notify primitives exercised at the system level by consuming crates. The primary strength is thorough verification of the shutdown and concurrency-limiting semantics that are critical to Hardy's graceful shutdown behaviour.
