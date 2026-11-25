@@ -417,10 +417,12 @@ impl Dispatcher {
         rx: hardy_async::closeable::Receiver<bundle::Bundle>,
     ) {
         let dispatcher = self.clone();
-        let lanes = lanes::budget(lanes::effective(
-            Some(service.lane_count),
-            self.delivery_lane_cap,
-        ));
+        let lanes = service.lane_budget(|| {
+            lanes::budget(lanes::effective(
+                Some(service.lane_count),
+                self.delivery_lane_cap,
+            ))
+        });
         hardy_async::spawn!(self.tasks, "delivery_queue_poller", async move {
             let deliveries = dispatcher.tasks.clone();
             lanes::drain(&rx, &lanes, |bundle, lane| {

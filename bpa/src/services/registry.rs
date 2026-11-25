@@ -1,6 +1,6 @@
 use core::num::NonZeroU32;
 
-use hardy_async::async_trait;
+use hardy_async::{Semaphore, async_trait, sync::spin::Once};
 use hardy_bpv7::eid::Eid;
 use portable_atomic::{AtomicU32, Ordering};
 use tracing::{error, info};
@@ -41,6 +41,9 @@ pub struct Service {
     // delivery lane hint, bounded by the delivery seat cap when the
     // delivery queue starts.
     pub lane_count: NonZeroU32,
+    // The delivery lane budget, set once when the delivery queue starts and
+    // shared by every delivery to this registration.
+    lanes: Once<Arc<Semaphore>>,
 }
 
 impl Service {
@@ -61,6 +64,7 @@ impl Service {
             eid,
             tx,
             lane_count: init.lane_count,
+            lanes: Once::new(),
         })
     }
 
@@ -79,6 +83,15 @@ impl Service {
             .send(bundle)
             .await
             .map_err(|storage::channel::SendError(b)| b)
+    }
+
+    /// The delivery lane budget: `lanes` the first time, the budget already
+    /// set on every later call.
+    pub fn lane_budget(
+        &self,
+        lanes: impl FnOnce() -> Arc<Semaphore>,
+    ) -> Arc<Semaphore> {
+        self.lanes.call_once(lanes).clone()
     }
 
     /// The canonical registration EID.
