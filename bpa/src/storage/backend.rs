@@ -52,6 +52,14 @@ pub trait MetadataStorage: Send + Sync {
     /// `None` if no entry exists.
     async fn get(&self, bundle_id: &Id) -> Result<Option<Bundle>>;
 
+    /// Returns whether an entry exists for the given `bundle_id`: a live
+    /// bundle in any status, or a tombstone. These are exactly the entries
+    /// that make [`insert`](Self::insert) refuse the id.
+    ///
+    /// A read-only probe: it must not alter the entry, nor its standing in
+    /// any eviction order the backend keeps.
+    async fn contains(&self, bundle_id: &Id) -> Result<bool>;
+
     /// Inserts a new bundle's metadata, returning whether it was newly
     /// inserted (`false` if an entry already exists).
     async fn insert(&self, bundle: &Bundle) -> Result<bool>;

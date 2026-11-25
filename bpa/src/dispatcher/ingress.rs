@@ -11,10 +11,11 @@ use tracing::instrument;
 
 use super::{
     Dispatcher,
+    direct::DirectOutcome,
     validate::{ValidatingReceiver, ValidationFailure},
 };
 use crate::{
-    Bytes, HashMap,
+    Bytes, HashMap, HashSet,
     bundle::{
         Bundle, BundleMetadata, BundleStatus,
         parse::{HeaderFailure, HeaderVerify, ReceptionReport, parse_headers},
@@ -23,7 +24,7 @@ use crate::{
     filter::ChainOutcome,
     otel_metrics::{reason_label, status_label},
     routing::{Decision, DispatchAction},
-    stream::{ConcatError, Receiver},
+    stream::{ConcatError, Receiver, concat_stream},
 };
 
 /// Count a drop of a received bundle, labelled by reason. Every drop site in
@@ -32,6 +33,34 @@ use crate::{
 /// than respelling the counter name and label vocabulary.
 fn count_received_dropped(reason: &ReasonCode) {
     metrics::counter!("bpa.bundle.received.dropped", "reason" => reason_label(reason)).increment(1);
+}
+
+// Settle a `ValidatingReceiver`'s verdict against the outcome of the drain
+// it fed: `Ok` only when the drain completed and the verdict accepts it. A
+// completed drain the verdict rejects is handed back with the failure, for
+// the caller to discard whatever it staged. A failed drain settles through
+// the decorator's verdict alone. A cancelled drain is the decorator failing
+// a pull, its verdict latched first (a producer that went away latches
+// `Truncated`). The defensive bound cannot trip: the tail rejects any byte
+// past the outer break before the bound counts it, and the header pass
+// refused a declaration over the same bound.
+fn settle_drain<T>(
+    drained: Result<T, ConcatError>,
+    tail_rx: ValidatingReceiver<'_>,
+) -> Result<T, (ValidationFailure, Option<T>)> {
+    match drained {
+        Ok(drained) => match tail_rx.finish() {
+            Ok(()) => Ok(drained),
+            Err(failure) => Err((failure, Some(drained))),
+        },
+        Err(ConcatError::Cancelled | ConcatError::TooLarge { .. }) => Err((
+            tail_rx
+                .finish()
+                .err()
+                .unwrap_or(ValidationFailure::Truncated),
+            None,
+        )),
+    }
 }
 
 // An arrival the gate decisions (Ingress chain + route lookup) admitted.
@@ -309,86 +338,64 @@ impl Dispatcher {
         let mut tail_rx =
             ValidatingReceiver::new(stream, tail, deferred_verifiers, headers, payload_start);
 
-        // Drain the admitted arrival into the store, bounded by
-        // `max_bundle_size` as the defensive backstop (the declared size was
-        // already enforced at parse; a producer exceeding its declaration
-        // trips the framing checks first).
+        // Drains are bounded by `max_bundle_size` as the defensive backstop
+        // (the declared size was already enforced at parse; a producer
+        // exceeding its declaration trips the framing checks first).
         let max_size = self.max_bundle_size_mem();
-        let outcome = self.store.save_stream(&mut tail_rx, max_size).await;
 
-        // Settle the decorator's verdict against the save. A save the
-        // verdict then rejects was staged before the verdict settled — the
-        // discard half of the streaming contract, owed by this door now
-        // that the drain is validation-blind.
-        let outcome = match outcome {
-            Ok((storage_name, len)) => match tail_rx.finish() {
-                Ok(()) => Ok((storage_name, len)),
-                Err(failure) => {
-                    self.store.delete_data(&storage_name).await;
-                    Err(failure)
-                }
-            },
-            // A failed drain persisted nothing, and settles through the
-            // decorator's verdict. A cancelled drain is the decorator failing
-            // a pull, its verdict latched first (a producer that went away
-            // latches `Truncated`). The defensive bound cannot trip: the tail
-            // rejects any byte past the outer break before the bound counts
-            // it, and the header pass refused a declaration over the same
-            // bound.
-            Err(ConcatError::Cancelled | ConcatError::TooLarge { .. }) => Err(tail_rx
-                .finish()
-                .err()
-                .unwrap_or(ValidationFailure::Truncated)),
-        };
+        // A whole bundle for a local service, with a free delivery lane, is
+        // delivered from memory before it is stored (when direct delivery
+        // is on); see `deliver_direct`. The claim is held to the end of
+        // this arrival's ingress, whichever path it takes.
+        let claim = self.claim_direct_delivery(&bundle, &decision).await;
+        let direct = claim
+            .as_ref()
+            .and_then(|claim| Some((claim.service().clone(), claim.take_lane()?)));
 
-        // Settle the store from the spool's outcome. The bundle is stored
-        // exactly as received — no editing on input.
-        let (storage_name, data_len) = match outcome {
-            Ok(saved) => saved,
-            Err(failure) => {
-                let Some(reason) = failure.reason_code() else {
-                    // Truncated: the transfer never completed, so it is
-                    // refused — the peer retains custody and may resend.
-                    // A refusal is never reported.
-                    debug!("Truncated payload; refused");
-                    return Received::Refused;
-                };
-                // Complete but unacceptable: the transfer was accepted,
-                // so this node owns the bundle and terminates it —
-                // reported like the sibling gate drops (RFC 9171
-                // §5.6/§5.10). Nothing remains staged: the settle above
-                // discarded any save the verdict rejected.
-                debug!("Streamed payload rejected: {failure}");
-                count_received_dropped(&reason);
-                self.report_bundle_reception(
-                    &bundle.bpv7,
-                    bundle.metadata.received_at(),
-                    report,
-                    Some(reason),
-                )
+        let storage_name = if let Some((service, lane)) = direct {
+            // Drain the admitted arrival into memory, and settle the
+            // decorator's verdict against it: nothing was staged, so a
+            // rejection has nothing to discard.
+            let drained = concat_stream(&mut tail_rx, max_size).await;
+            let data = match settle_drain(drained, tail_rx) {
+                Ok(data) => data,
+                Err((failure, _)) => return self.reject_drain(failure, &bundle, report).await,
+            };
+            let data_len = data.len();
+            self.record_reception(&mut bundle, to_remove, data_len, report)
                 .await;
-                return Received::Disposed;
+
+            match self.deliver_direct(bundle, data, service, lane).await {
+                DirectOutcome::Done(received) => return received,
+                // The service did not take it: store the bundle, exactly as
+                // received, and admit it below as any stored arrival is.
+                DirectOutcome::Fallback(refused, data) => {
+                    bundle = refused;
+                    self.store.save_data(data).await
+                }
             }
+        } else {
+            // Drain the admitted arrival into the store, and settle the
+            // decorator's verdict against the save. A save the verdict then
+            // rejects was staged before the verdict settled — the discard
+            // half of the streaming contract, owed by this door now that the
+            // drain is validation-blind. The bundle is stored exactly as
+            // received — no editing on input.
+            let saved = self.store.save_stream(&mut tail_rx, max_size).await;
+            let (storage_name, data_len) = match settle_drain(saved, tail_rx) {
+                Ok(saved) => saved,
+                Err((failure, staged)) => {
+                    if let Some((storage_name, _)) = staged {
+                        self.store.delete_data(&storage_name).await;
+                    }
+                    return self.reject_drain(failure, &bundle, report).await;
+                }
+            };
+            self.record_reception(&mut bundle, to_remove, data_len, report)
+                .await;
+            storage_name
         };
         bundle.metadata.storage_name = Some(storage_name.clone());
-
-        // The §E removals travel with the bundle to the output doors, sorted
-        // for a deterministic persisted order; they ride the metadata and are
-        // applied per-attempt (egress rewrite, deliver strip).
-        let mut to_remove: Vec<u64> = to_remove.into_iter().collect();
-        to_remove.sort_unstable();
-        bundle.metadata.to_remove = to_remove;
-
-        // Only a completely assembled bundle counts as received.
-        metrics::counter!("bpa.bundle.received").increment(1);
-        metrics::counter!("bpa.bundle.received.bytes").increment(data_len as u64);
-
-        // Reception happened, so report it (when requested) before the duplicate
-        // check: RFC 9171 §5.6 reports on reception, so a replayed/duplicate
-        // bundle is still reported as received. (The Ingress chain already ran
-        // at the pre-drain gate; a chain drop reported itself there.)
-        self.report_bundle_reception(&bundle.bpv7, bundle.metadata.received_at(), report, None)
-            .await;
 
         // `insert_metadata` is the authoritative atomic dup check: the gate's
         // advisory `seen_recently` probe only sees committed records, so duplicate
@@ -410,6 +417,9 @@ impl Dispatcher {
             self.store.delete_data(&storage_name).await;
             return Received::Disposed;
         }
+        // The id is recorded: a copy waiting on a direct-delivery claim can
+        // go on to be refused as a duplicate.
+        drop(claim);
 
         // Account the admitted bundle in the status gauge.
         metrics::gauge!("bpa.bundle.status", "state" => status_label(&bundle.status))
@@ -425,6 +435,65 @@ impl Dispatcher {
         // lookup.
         self.execute_admitted(bundle, decision).await;
         Received::Dispatched
+    }
+
+    // Resolve a drain the decorator's verdict rejected, with nothing left
+    // staged.
+    async fn reject_drain(
+        &self,
+        failure: ValidationFailure,
+        bundle: &Bundle,
+        report: ReceptionReport,
+    ) -> Received {
+        let Some(reason) = failure.reason_code() else {
+            // Truncated: the transfer never completed, so it is refused —
+            // the peer retains custody and may resend. A refusal is never
+            // reported.
+            debug!("Truncated payload; refused");
+            return Received::Refused;
+        };
+        // Complete but unacceptable: the transfer was accepted, so this node
+        // owns the bundle and terminates it — reported like the sibling gate
+        // drops (RFC 9171 §5.6/§5.10).
+        debug!("Streamed payload rejected: {failure}");
+        count_received_dropped(&reason);
+        self.report_bundle_reception(
+            &bundle.bpv7,
+            bundle.metadata.received_at(),
+            report,
+            Some(reason),
+        )
+        .await;
+        Received::Disposed
+    }
+
+    // Record a completely received bundle: its §E removals, the received
+    // counters, and its reception report.
+    async fn record_reception(
+        &self,
+        bundle: &mut Bundle,
+        to_remove: HashSet<u64>,
+        data_len: usize,
+        report: ReceptionReport,
+    ) {
+        // The §E removals travel with the bundle to the output doors, sorted
+        // for a deterministic persisted order; they ride the metadata and are
+        // applied per-attempt (egress rewrite, deliver strip).
+        let mut to_remove: Vec<u64> = to_remove.into_iter().collect();
+        to_remove.sort_unstable();
+        bundle.metadata.to_remove = to_remove;
+
+        // Only a completely assembled bundle counts as received.
+        metrics::counter!("bpa.bundle.received").increment(1);
+        metrics::counter!("bpa.bundle.received.bytes").increment(data_len as u64);
+
+        // Reception happened, so report it (when requested) before the
+        // duplicate check: RFC 9171 §5.6 reports on reception, so a
+        // replayed/duplicate bundle is still reported as received. (The
+        // Ingress chain already ran at the pre-drain gate; a chain drop
+        // reported itself there.)
+        self.report_bundle_reception(&bundle.bpv7, bundle.metadata.received_at(), report, None)
+            .await;
     }
 
     // The gate decisions for an admitted header chain: the Ingress filter

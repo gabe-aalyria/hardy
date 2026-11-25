@@ -61,6 +61,16 @@ pub fn init() {
         "Bundles delivered to local services"
     );
     metrics::describe_counter!(
+        "bpa.bundle.delivered.direct",
+        metrics::Unit::Count,
+        "Bundles delivered to local services straight from the CLA door, never stored"
+    );
+    metrics::describe_counter!(
+        "bpa.bundle.delivered.direct_fallback",
+        metrics::Unit::Count,
+        "Direct deliveries that fell back to the stored path: stored and queued instead"
+    );
+    metrics::describe_counter!(
         "bpa.bundle.forwarded",
         metrics::Unit::Count,
         "Bundles forwarded via CLA"

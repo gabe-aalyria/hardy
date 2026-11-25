@@ -179,6 +179,10 @@ impl MetadataStorage for ObservedMetadata {
         self.inner.get(bundle_id).await
     }
 
+    async fn contains(&self, bundle_id: &Id) -> StorageResult<bool> {
+        self.inner.contains(bundle_id).await
+    }
+
     async fn insert(&self, bundle: &Bundle) -> StorageResult<bool> {
         self.inner.insert(bundle).await
     }

@@ -21,7 +21,7 @@ The storage layer sits between the BPA and a SQLite database file:
 ```mermaid
 flowchart LR
     BPA --> writes["Writes: insert(), swap_status(), tombstone*(), resets, recovery, poll_waiting()"]
-    BPA --> reads["Reads: get(), the other poll_*()"]
+    BPA --> reads["Reads: get(), contains(), the other poll_*()"]
     writes --> writer["Writer thread (one connection, batched transactions)"]
     reads --> readers["Reader pool (query-only connections, blocking thread pool)"]
     writer -. "WAL size" .-> checkpoint["Checkpoint thread (own connection)"]

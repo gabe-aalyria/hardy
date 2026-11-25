@@ -116,6 +116,10 @@ impl MetadataStorage for SweepGate {
         self.inner.get(bundle_id).await
     }
 
+    async fn contains(&self, bundle_id: &Id) -> storage::Result<bool> {
+        self.inner.contains(bundle_id).await
+    }
+
     async fn insert(&self, bundle: &Bundle) -> storage::Result<bool> {
         self.inner.insert(bundle).await
     }

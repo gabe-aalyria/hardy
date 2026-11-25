@@ -200,6 +200,10 @@ mod tests {
             self.0.get(bundle_id).await
         }
 
+        async fn contains(&self, bundle_id: &Id) -> StorageResult<bool> {
+            self.0.contains(bundle_id).await
+        }
+
         async fn insert(&self, bundle: &bundle::Bundle) -> StorageResult<bool> {
             self.0.insert(bundle).await
         }

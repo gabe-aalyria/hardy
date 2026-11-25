@@ -192,6 +192,23 @@ impl Store {
         self.recent.lock().put(bundle_id.clone(), ());
     }
 
+    // The authoritative duplicate probe: an entry exists for `bundle_id` in
+    // the metadata store, a live record in any status or a tombstone, so
+    // `insert_metadata` would refuse it. One backend lookup; a hit is
+    // remembered for `seen_recently`, as it implies a committed record.
+    #[cfg_attr(feature = "instrument", instrument(skip_all,fields(bundle.id = %bundle_id)))]
+    pub async fn contains_metadata(&self, bundle_id: &Id) -> bool {
+        let found = self
+            .metadata_storage
+            .contains(bundle_id)
+            .await
+            .trace_expect("Failed to probe metadata");
+        if found {
+            self.remember(bundle_id);
+        }
+        found
+    }
+
     #[cfg_attr(feature = "instrument", instrument(skip_all,fields(bundle.id = %bundle.id())))]
     pub async fn insert_metadata(&self, bundle: &Bundle) -> bool {
         let inserted = self
@@ -549,6 +566,9 @@ mod tests {
         #[async_trait]
         impl MetadataStorage for FailingMetadata {
             async fn get(&self, _bundle_id: &Id) -> Result<Option<Bundle>> {
+                unimplemented!()
+            }
+            async fn contains(&self, _bundle_id: &Id) -> Result<bool> {
                 unimplemented!()
             }
             async fn insert(&self, _bundle: &Bundle) -> Result<bool> {

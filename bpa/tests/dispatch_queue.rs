@@ -101,6 +101,10 @@ impl MetadataStorage for InjectingStorage {
         self.inner.get(bundle_id).await
     }
 
+    async fn contains(&self, bundle_id: &Id) -> storage::Result<bool> {
+        self.inner.contains(bundle_id).await
+    }
+
     async fn insert(&self, bundle: &Bundle) -> storage::Result<bool> {
         self.inner.insert(bundle).await
     }
@@ -443,6 +447,10 @@ impl ClaimGate {
 impl MetadataStorage for ClaimGate {
     async fn get(&self, bundle_id: &Id) -> storage::Result<Option<Bundle>> {
         self.inner.get(bundle_id).await
+    }
+
+    async fn contains(&self, bundle_id: &Id) -> storage::Result<bool> {
+        self.inner.contains(bundle_id).await
     }
 
     async fn insert(&self, bundle: &Bundle) -> storage::Result<bool> {

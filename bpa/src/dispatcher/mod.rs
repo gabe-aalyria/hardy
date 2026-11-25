@@ -1,7 +1,8 @@
 use core::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 
 use futures::join;
-use hardy_bpv7::{eid::Eid, status_report::ReasonCode};
+use hardy_async::{CancellationToken, sync::spin::Mutex};
+use hardy_bpv7::{bundle::Id, eid::Eid, status_report::ReasonCode};
 use hardy_eid_patterns::EidPattern;
 
 use super::*;
@@ -9,6 +10,7 @@ use crate::{filter::pack::chains::FilterChains, lanes};
 
 mod admin;
 mod deliver;
+mod direct;
 mod dispatch;
 mod forward;
 mod ingress;
@@ -41,6 +43,9 @@ pub struct Config {
     /// The delivery seat cap: the most deliveries one service keeps in
     /// flight, whatever lane count it declares.
     pub delivery_lane_cap: NonZeroU32,
+    /// Deliver a received bundle for a local service straight from the CLA
+    /// door when it can, before storing it (see `BpaBuilder::direct_delivery`).
+    pub direct_delivery: bool,
     pub max_bundle_size: Option<NonZeroU64>,
     /// Pre-drain gate: require primary-block integrity protection
     /// (RFC 9171 §4.3.1).
@@ -101,6 +106,11 @@ pub(crate) struct Dispatcher {
     node_ids: Arc<node_ids::NodeIds>,
     poll_channel_depth: usize,
     delivery_lane_cap: NonZeroU32,
+    direct_delivery: bool,
+    // The ids of received bundles that may be delivered from the CLA door,
+    // each mapped to the latch its arrival fires once its outcome is
+    // recorded; see `direct::DirectClaim`.
+    direct_in_flight: Mutex<HashMap<Id, CancellationToken>>,
     max_bundle_size: Option<NonZeroU64>,
     primary_block_integrity: bool,
     bundle_age_required: bool,
@@ -152,6 +162,8 @@ impl Dispatcher {
             node_ids,
             poll_channel_depth: poll_channel_depth_usize,
             delivery_lane_cap: config.delivery_lane_cap,
+            direct_delivery: config.direct_delivery,
+            direct_in_flight: Mutex::new(HashMap::new()),
             // Interim: an unset cap takes the private default while ingress
             // buffers in memory; streaming makes "no policy" the default.
             max_bundle_size: Some(
@@ -589,6 +601,7 @@ pub mod tests {
                 poll_channel_depth: NonZeroUsize::new(16).unwrap(),
                 processing_pool_size: NonZeroUsize::new(4).unwrap(),
                 delivery_lane_cap: NonZeroU32::MIN,
+                direct_delivery: false,
                 max_bundle_size: None,
                 primary_block_integrity: false,
                 bundle_age_required: false,

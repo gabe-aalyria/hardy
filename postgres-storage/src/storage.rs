@@ -229,6 +229,20 @@ impl storage::MetadataStorage for PostgresStorage {
         Ok(row.and_then(MetadataRow::decode))
     }
 
+    #[cfg_attr(feature = "instrument", instrument(skip_all, fields(bundle.id = %bundle_id)))]
+    async fn contains(&self, bundle_id: &hardy_bpv7::bundle::Id) -> storage::Result<bool> {
+        // The identity anchor alone: a tombstone keeps its `bundles` row, and
+        // that row's UNIQUE `bundle_id` is what refuses an insert.
+        let bundle_key = bundle_id.to_key();
+
+        Ok(sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM bundles WHERE bundle_id = $1)",
+        )
+        .bind(bundle_key)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     #[cfg_attr(feature = "instrument", instrument(skip_all, fields(bundle.id = %bundle.id())))]
     async fn insert(&self, bundle: &Bundle) -> storage::Result<bool> {
         let bundle_key = bundle.id().to_key();

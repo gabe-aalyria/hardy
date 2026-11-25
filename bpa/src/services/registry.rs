@@ -1,6 +1,6 @@
 use core::num::NonZeroU32;
 
-use hardy_async::{Semaphore, async_trait, sync::spin::Once};
+use hardy_async::{OwnedSemaphorePermit, Semaphore, async_trait, sync::spin::Once};
 use hardy_bpv7::eid::Eid;
 use portable_atomic::{AtomicU32, Ordering};
 use tracing::{error, info};
@@ -87,11 +87,14 @@ impl Service {
 
     /// The delivery lane budget: `lanes` the first time, the budget already
     /// set on every later call.
-    pub fn lane_budget(
-        &self,
-        lanes: impl FnOnce() -> Arc<Semaphore>,
-    ) -> Arc<Semaphore> {
+    pub fn lane_budget(&self, lanes: impl FnOnce() -> Arc<Semaphore>) -> Arc<Semaphore> {
         self.lanes.call_once(lanes).clone()
+    }
+
+    /// Takes a free delivery lane without waiting: `None` when every lane
+    /// is busy, or before the delivery queue has set the budget.
+    pub fn try_take_lane(&self) -> Option<OwnedSemaphorePermit> {
+        self.lanes.get()?.clone().try_acquire_owned()
     }
 
     /// The canonical registration EID.

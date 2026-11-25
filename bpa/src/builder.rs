@@ -47,6 +47,7 @@ pub struct BpaBuilder {
     processing_pool_size: NonZeroUsize,
     egress_lane_cap: NonZeroU32,
     delivery_lane_cap: NonZeroU32,
+    direct_delivery: bool,
     lru_capacity: Option<NonZeroUsize>,
     max_cached_bundle_size: Option<NonZeroUsize>,
     max_bundle_size: Option<NonZeroU64>,
@@ -76,6 +77,7 @@ impl BpaBuilder {
             processing_pool_size,
             egress_lane_cap: DEFAULT_EGRESS_LANE_CAP,
             delivery_lane_cap: DEFAULT_DELIVERY_LANE_CAP,
+            direct_delivery: false,
             key_provider: Arc::new(crate::keys::NullKeyProvider),
             status_reports: false,
             lru_capacity: None,
@@ -147,6 +149,22 @@ impl BpaBuilder {
     /// 1 delivers serially to every service, whatever it declared.
     pub fn delivery_lane_cap(mut self, v: NonZeroU32) -> Self {
         self.delivery_lane_cap = v;
+        self
+    }
+
+    /// Deliver a received bundle for a local service straight from the CLA
+    /// door, without first writing it to the bundle store (default: off).
+    ///
+    /// When on, a whole (unfragmented) bundle whose route is a registered
+    /// service, and which finds a free delivery lane, is offered to the
+    /// service from memory; the CLA's acceptance waits until the service's
+    /// `on_deliver` returns. A delivery the service completes is recorded
+    /// only as a tombstone, for duplicate suppression; one it refuses is
+    /// stored and queued as if the fast path had not run. A bundle that is
+    /// not eligible takes the stored path. Either way the CLA is never told
+    /// a bundle is accepted before the service or the store holds it.
+    pub fn direct_delivery(mut self, v: bool) -> Self {
+        self.direct_delivery = v;
         self
     }
 
@@ -331,6 +349,7 @@ impl BpaBuilder {
                 poll_channel_depth: self.poll_channel_depth,
                 processing_pool_size: self.processing_pool_size,
                 delivery_lane_cap: self.delivery_lane_cap,
+                direct_delivery: self.direct_delivery,
                 max_bundle_size: self.max_bundle_size,
                 primary_block_integrity: self.primary_block_integrity,
                 bundle_age_required: self.bundle_age_required,

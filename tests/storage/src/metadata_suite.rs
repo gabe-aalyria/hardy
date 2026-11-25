@@ -58,12 +58,24 @@ pub async fn meta_03_update_status(store: Arc<dyn MetadataStorage>) {
 /// META-04: Tombstone
 pub async fn meta_04_tombstone(store: Arc<dyn MetadataStorage>) {
     let bundle = fixtures::random_bundle();
+    assert!(
+        !store.contains(bundle.id()).await.unwrap(),
+        "contains should return false before insert"
+    );
     assert!(store.insert(&bundle).await.unwrap());
+    assert!(
+        store.contains(bundle.id()).await.unwrap(),
+        "contains should return true for a live bundle"
+    );
 
     store.tombstone(bundle.id()).await.unwrap();
 
     let got = store.get(bundle.id()).await.unwrap();
     assert!(got.is_none(), "get should return None after tombstone");
+    assert!(
+        store.contains(bundle.id()).await.unwrap(),
+        "contains should return true for a tombstone"
+    );
 
     assert!(
         !store.insert(&bundle).await.unwrap(),

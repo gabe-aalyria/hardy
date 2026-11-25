@@ -292,6 +292,16 @@ WHERE b.bundle_id = $bundle_id
 
 Returns `None` for unknown or tombstoned identities.
 
+### `contains(bundle_id)`
+
+Looks up the identity anchor alone, so a tombstone, which keeps its `bundles` row, counts as present:
+
+```sql
+SELECT EXISTS (SELECT 1 FROM bundles WHERE bundle_id = $bundle_id)
+```
+
+Returns `true` exactly when `insert` would refuse the identity.
+
 ### `swap_status(bundle_id, expected, status)`
 
 A compare-and-swap on the typed status columns: the row moves to `status` only if its status columns still equal `expected`, and the result reports whether the swap happened. The blob is not rewritten — the processing status lives only in the typed columns:

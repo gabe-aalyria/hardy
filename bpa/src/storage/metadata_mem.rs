@@ -225,6 +225,11 @@ impl MetadataStorage for MetadataMemStorage {
             .cloned())
     }
 
+    async fn contains(&self, bundle_id: &Id) -> Result<bool> {
+        // contains() leaves the LRU order untouched, as insert's check does.
+        Ok(self.inner.lock().entries.contains(bundle_id))
+    }
+
     async fn insert(&self, bundle: &Bundle) -> Result<bool> {
         let key = bundle.id().clone();
         let edge = {

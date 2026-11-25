@@ -107,7 +107,7 @@ impl Dispatcher {
     /// Offer a claimed bundle to its service. Runs strictly inside the
     /// `DeliveryAckPending` claim: every exit is an [`OfferOutcome`] the
     /// caller resolves, so the claim cannot dangle.
-    async fn offer_to_service(
+    pub(super) async fn offer_to_service(
         &self,
         service: Arc<Service>,
         service_eid: Eid,

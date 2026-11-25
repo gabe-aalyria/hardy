@@ -308,6 +308,19 @@ impl MetadataStorage for SqliteStorage {
         }
     }
 
+    #[cfg_attr(feature = "instrument", instrument(skip_all,fields(bundle.id = %bundle_id)))]
+    async fn contains(&self, bundle_id: &hardy_bpv7::bundle::Id) -> storage::Result<bool> {
+        // Any row counts, a tombstone (`bundle IS NULL`) included: the row's
+        // UNIQUE `bundle_id` is what refuses an insert.
+        let id = serde_json::to_vec(bundle_id)?;
+        self.read(move |conn| {
+            conn.prepare_cached("SELECT 1 FROM bundles WHERE bundle_id = ?1 LIMIT 1")?
+                .exists((&id,))
+                .map_err(Into::into)
+        })
+        .await
+    }
+
     #[cfg_attr(feature = "instrument", instrument(skip_all,fields(bundle.id = %bundle.id())))]
     async fn insert(&self, bundle: &Bundle) -> storage::Result<bool> {
         // Normalized to UTC so the TEXT `expiry` column's lexicographic
