@@ -162,6 +162,12 @@ pub struct Config {
     #[serde(default)]
     pub delivery_lane_cap: Option<NonZeroU32>,
 
+    // Deliver a received bundle for a local service straight from the CLA,
+    // storing it only if the service refuses it; absent defers to the BPA
+    // default (off).
+    #[serde(default)]
+    pub direct_delivery: Option<bool>,
+
     // Maximum size in bytes of a single reassembled bundle at ingress or
     // origination; absent defers to the BPA default.
     #[serde(default)]
@@ -295,6 +301,7 @@ mod tests {
         assert!(config.processing_pool_size.is_none());
         assert!(config.egress_lane_cap.is_none());
         assert!(config.delivery_lane_cap.is_none());
+        assert!(config.direct_delivery.is_none());
         #[cfg(feature = "grpc")]
         assert!(config.grpc.is_none());
         assert!(config.static_routes.is_none());
@@ -325,6 +332,7 @@ status-reports: true
 poll-channel-depth: 32
 egress-lane-cap: 4
 delivery-lane-cap: 2
+direct-delivery: true
 admin-endpoints:
   - "ipn:42.0"
 "#,
@@ -334,6 +342,7 @@ admin-endpoints:
         assert_eq!(config.poll_channel_depth.map(|v| v.get()), Some(32));
         assert_eq!(config.egress_lane_cap.map(|v| v.get()), Some(4));
         assert_eq!(config.delivery_lane_cap.map(|v| v.get()), Some(2));
+        assert_eq!(config.direct_delivery, Some(true));
     }
 
     // The per-hop re-encode's peer patterns and the RFC 9171 check switches

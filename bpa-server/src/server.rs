@@ -174,6 +174,9 @@ impl BpaServer {
         if let Some(cap) = config.delivery_lane_cap {
             builder = builder.delivery_lane_cap(cap);
         }
+        if let Some(direct_delivery) = config.direct_delivery {
+            builder = builder.direct_delivery(direct_delivery);
+        }
         if let Some(service_priority) = config.service_priority {
             builder = builder.service_priority(service_priority);
         }

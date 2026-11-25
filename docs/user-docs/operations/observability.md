@@ -90,6 +90,8 @@ Metrics are exported every 60 seconds to the collector.
 | `bpa.bundle.forwarded` | counter | | Bundles successfully forwarded to CLAs |
 | `bpa.bundle.forwarding.failed` | counter | | Forward attempts that failed |
 | `bpa.bundle.delivered` | counter | | Bundles delivered to local services |
+| `bpa.bundle.delivered.direct` | counter | | Bundles delivered to local services straight from the CLA, never stored (`direct-delivery`) |
+| `bpa.bundle.delivered.direct_fallback` | counter | | Direct deliveries that fell back to the stored path (service refused, unregistering, or bundle expired) |
 | `bpa.bundle.dropped` | counter | `reason` | Bundles deleted from custody via the RFC 9171 §5.10 deletion procedure (labelled by reason code) |
 | `bpa.bundle.reassembled` | counter | | ADUs successfully reassembled from fragments |
 | `bpa.bundle.reassembly.failed` | counter | | Reassembly failures |

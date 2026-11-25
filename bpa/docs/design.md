@@ -256,6 +256,26 @@ This design provides:
 
 See [Policy Subsystem Design](policy_subsystem_design.md#hybrid-channel-architecture) for implementation details.
 
+### Direct Delivery
+
+By default a bundle received from a CLA for a local service is written to bundle storage, its metadata inserted, and then queued for the service's delivery consumer; the CLA's dispatch returns `Accepted` once the bundle is stored. A service that persists what it receives (hardy-file-service, for one) then writes the same bytes again, so every delivered bundle is written twice.
+
+With `BpaBuilder::direct_delivery` on, an arrival skips the first write when it can: if its route is `Deliver(service)`, it is not a fragment, the service is not unregistering, and a lane is free in the service's delivery lane budget (the same budget its delivery queue draws on), the payload is drained into memory and offered to the service through the same Deliver filter chain and `on_deliver` call as a queued delivery. The dispatch returns only when the offer has ended:
+
+- **Completed** — the id is recorded as a tombstone, for duplicate suppression, and no bundle data is stored. Delivery and deletion reports go out as for a queued delivery.
+- **Refused** (`on_deliver` failed, or the service began unregistering) — the bundle is stored exactly as received and admitted on the stored path, so it is queued and parked as any arrival would be. The lane is released first, so the queued delivery can take it. A service that refuses is therefore offered the bundle again straight away, by that queued delivery, and sees the refusal twice.
+- **Dropped** by the Deliver chain — recorded and reported as a drop.
+
+An arrival that is not eligible takes the stored path unchanged.
+
+**Durability.** The CLA is never told a bundle is accepted until it is durable, either in the service (its `on_deliver` returned `Ok`) or in bundle storage. No metadata exists for a bundle while it is being delivered directly, so a restart has nothing to recover for it: if the process stops before the service has the bundle, the CLA never acknowledged it and the sender keeps custody and resends; if it stops after the service has the bundle but before the acknowledgement, the sender resends and the service may receive the bundle twice. Delivery is at-least-once, the same guarantee as the stored path, whose window between `on_deliver` and the tombstone has the same shape; outside that window, neither path offers a recorded id again (see Duplicates).
+
+**Duplicates.** Because the store's atomic duplicate check (`insert_metadata`) cannot see a delivery in flight, the dispatcher keeps the ids of arrivals that may be delivered directly, as claims. A second copy of an id in flight waits until the first has settled, then tries again. Once an arrival holds the claim, it checks whether the id is already recorded: first in the recent-id cache, then, on a miss, with one lookup in the metadata store (`MetadataStorage::contains`), which sees a tombstone (a bundle already delivered, directly or not) and a record in any status (a stored copy still queued). If the id is recorded, the claim is released and the arrival takes the stored path, where `insert_metadata` refuses it, so a resend is never offered again, whether the cache still holds the id or not (after a restart, or once the id has aged out). If the first copy ended without recording the id (a truncated transfer is refused), the second takes the claim and is delivered directly. Because the check runs under the claim, a copy cannot pass it, lose a race with another copy that records the id and releases its claim, and be delivered again. A copy that takes the stored path without a claim, because it was not routed to the service when it arrived, can still record the id while a direct offer is in flight; the direct delivery then counts as delivered and the stored copy is queued as usual, the stored path's own at-least-once behaviour.
+
+**Coupling.** The CLA's dispatch, and the acknowledgement its peer waits for (a TCPCL transfer's final acknowledgement, for instance), is held until the service's `on_deliver` returns, so a slow service slows its senders. Concurrency is bounded per service by its delivery lanes: with every lane busy, an arrival takes the stored path rather than waiting.
+
+**Head-of-line blocking.** A CLA that ingests in order holds everything behind a direct delivery until it ends. TCPCL runs one in-order ingest queue per session, so a direct delivery holds its session until the service's `on_deliver` returns, and every later bundle on that session, transit traffic included, waits behind it. A service that hangs in `on_deliver` therefore stalls every session that has a delivery in flight to it; no timeout bounds the wait. Enable direct delivery only with services that return promptly, as hardy-file-service does once its write is durable.
+
 ## Integration
 
 ### With hardy-bpv7
@@ -295,6 +315,7 @@ This separation keeps the BPA library independent of specific observability back
 | `processing_pool_size` | 4 × CPU cores | Maximum concurrent dispatch-queue tasks (re-dispatch, polls, and the admin-endpoint and fragment arms of fresh arrivals) |
 | `egress_lane_cap` | 8 | Egress seat cap: the most forwards one peer keeps in flight, bounding the CLA's declared lane count (a CLA declaring none takes the cap); worst-case memory per peer is the cap × `max_bundle_size` |
 | `delivery_lane_cap` | 8 | Delivery seat cap: the most deliveries one service keeps in flight, bounding the lane count it declares at registration (one by default); worst-case memory per service is its lanes × `max_bundle_size` |
+| `direct_delivery` | `false` | Deliver a received bundle for a local service from memory before storing it; see [Direct Delivery](#direct-delivery) |
 | `lru_capacity`, `max_cached_bundle_size` | 1024 entries, 16 KiB | Bundle-data LRU cache settings (`no_cache` disables the cache) |
 | `node_ids` | — | Local node identifiers (IPN and/or DTN schemes) |
 

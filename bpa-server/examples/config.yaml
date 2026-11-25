@@ -48,6 +48,12 @@ grpc:
 # service.
 # delivery-lane-cap: 8
 
+# Deliver a bundle received from a CLA for a local service straight to the
+# service, without first storing it. The CLA acknowledges the bundle only
+# once the service has accepted it (or, if the service refuses it, once it
+# is stored), so the sender waits on the service. Off by default.
+# direct-delivery: false
+
 storage:
   # --- BPA Bundle Cache ---
   # The maximum number of bundles to hold in the in-memory LRU cache.
